@@ -4,6 +4,20 @@ An installable Chromium extension that brings Migaku-powered subtitle browsing a
 
 The bridge shows Stremio subtitles on screen and in a subtitle browser, asks Migaku to parse the primary subtitle track, and uses Migaku's word status when selecting a mining target. **Mine sentence** captures the selected cue's audio and a matching screenshot, then asks Migaku Memory to create the sentence card.
 
+## Screenshots
+
+Migaku word-card example:
+
+![Migaku Chinese word card with definition, sentence, and video frame](assets/screenshots/migaku-word-card.png)
+
+Stremio subtitle setup in a mobile Chromium browser, with Chinese as the learning track and English as the secondary track:
+
+![Mobile subtitle setup with Chinese and English tracks](assets/screenshots/stremio-mobile-subtitle-setup.jpg)
+
+Migaku-parsed Chinese cues in the mobile subtitle browser:
+
+![Mobile Stremio subtitle browser showing Migaku-parsed Chinese cues](assets/screenshots/stremio-mobile-cue-browser.jpg)
+
 ## Requirements
 
 - A desktop Chromium browser with Manifest V3, `tabCapture`, and `offscreen` support. Chrome is the tested browser; compatibility with other Chromium browsers depends on their extension APIs.
