@@ -314,7 +314,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
   if (message?.type === 'create-migaku-card') {
     if (!isStremioSender(sender) || BUILD_VARIANT !== 'native') {
-      sendResponse({ ok: false, error: 'Automatic Migaku card creation is available only from the Native Stremio bridge.' });
+      sendResponse({ ok: false, error: 'Automatic Migaku card creation is unavailable in this Stremio bridge build.' });
       return false;
     }
     void createMigakuCard(message.card, chrome)

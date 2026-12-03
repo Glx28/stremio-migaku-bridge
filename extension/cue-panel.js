@@ -2138,7 +2138,7 @@ export function mountCuePanel(config) {
     try {
       const captureState = await chrome.runtime.sendMessage({ type: 'tab-audio-capture-status' });
       if (!captureState?.running) {
-        throw new Error('Audio capture is not active. Click the Native extension icon once on this Stremio tab, then retry.');
+        throw new Error('Audio capture is not active. Click the Stremio Migaku Bridge icon once on this Stremio tab, then retry.');
       }
     let usesMediaSource = captureState.mode === 'media-source';
       const targetTime = startMs / 1000;
