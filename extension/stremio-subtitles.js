@@ -41,10 +41,25 @@ export function inspectStremioPage() {
     ? 'Could not read the active Stremio stream.'
     : 'Stremio player state is unavailable.' };
 
-  const subtitleProps = props.find((item) => Array.isArray(item.extraSubtitlesTracks)
+  const trackCandidates = props.filter((item) => Array.isArray(item.extraSubtitlesTracks)
     || Array.isArray(item.subtitlesTracks));
-  const selectionProps = props.find((item) => 'selectedExtraSubtitlesTrackId' in item
-    || 'selectedSubtitlesTrackId' in item);
+  const getTrackUrl = (track) => {
+    try {
+      const parsed = new URL(track?.fallbackUrl || track?.url);
+      return ['https:', 'http:'].includes(parsed.protocol) ? parsed.href : '';
+    } catch { return ''; }
+  };
+  // React props are duplicated between Fiber and DOM nodes, and old player
+  // controls can retain an empty/stale track list. Prefer the live candidate.
+  const subtitleProps = trackCandidates.sort((left, right) => {
+    const count = (item) => [...(item.extraSubtitlesTracks || []), ...(item.subtitlesTracks || [])]
+      .filter((track) => getTrackUrl(track)).length;
+    return count(right) - count(left);
+  })[0];
+  const selectionProps = props.filter((item) => 'selectedExtraSubtitlesTrackId' in item
+    || 'selectedSubtitlesTrackId' in item)
+    .sort((left, right) => Number(Boolean(right.selectedExtraSubtitlesTrackId || right.selectedSubtitlesTrackId))
+      - Number(Boolean(left.selectedExtraSubtitlesTrackId || left.selectedSubtitlesTrackId)))[0];
   const stream = controlProps.stream;
   const videoElements = typeof document.querySelectorAll === 'function'
     ? [...document.querySelectorAll('video')] : [];
@@ -82,7 +97,7 @@ export function inspectStremioPage() {
     ...(subtitleProps?.subtitlesTracks || []),
     ...(stream.subtitles || []),
   ];
-  const seenUrls = new Set();
+  const seenTracks = new Set();
   const subtitles = tracks.flatMap((track) => {
     if (!track || typeof track !== 'object') return [];
     const url = track.fallbackUrl || track.url;
@@ -90,9 +105,10 @@ export function inspectStremioPage() {
     try { parsed = new URL(url); } catch { return []; }
     if (!['https:', 'http:'].includes(parsed.protocol)
       || /\.(?:ts|m4s|mp4|aac|vtt\.part)(?:$|\?)/i.test(parsed.pathname + parsed.search)) return [];
-    if (seenUrls.has(parsed.href)) return [];
-    seenUrls.add(parsed.href);
     const id = String(track.id || parsed.href);
+    const key = `${id}\u0000${parsed.href}`;
+    if (seenTracks.has(key)) return [];
+    seenTracks.add(key);
     return [{ id, url: parsed.href, label: String(track.label || track.lang || 'Subtitle'), language: String(track.lang || 'und') }];
   });
 

@@ -1,58 +1,36 @@
-# Stremio Migaku Bridge
+# Stremio Migaku Bridge 0.0.2
 
-An installable Chromium extension that brings Migaku-powered subtitle browsing and one-button sentence mining to Stremio Web.
-
-The bridge shows Stremio subtitles on screen and in a subtitle browser, asks Migaku to parse the primary subtitle track, and uses Migaku's word status when selecting a mining target. **Mine sentence** captures the selected cue's audio and a matching screenshot, then asks Migaku Memory to create the sentence card.
+Browser extension for Stremio Web subtitle browsing and Migaku sentence mining. This package contains the extension and its licensed media library only. It contains no browser profile, account credentials, personal media, test cards, logs, screenshots, Windows helper, or debugging connection.
 
 ## Requirements
 
-- A desktop Chromium browser with Manifest V3, `tabCapture`, and `offscreen` support. Chrome is the tested browser; compatibility with other Chromium browsers depends on their extension APIs.
-- Stremio Web playing a stream with a readable timed subtitle track.
-- The Migaku browser extension installed, signed in, enabled, and configured for the subtitle language.
-- A language supported by Migaku. The bridge does not tokenize text or determine known/unknown words itself.
+- Chromium-based desktop browser with Manifest V3 `tabCapture` and `offscreen` support.
+- Stremio Web with a playable stream and subtitles.
+- Migaku browser extension signed in and enabled.
 
-Android browsers have not been verified for this release. Firefox and the native Stremio desktop/mobile apps are not supported by this extension build.
+The extension is OS independent on desktop. Browser APIs and stream codecs vary; audio capture requires a Chromium build that supports the listed APIs and a stream the browser can play. Android Chromium builds are not yet verified.
 
-## Install from the 0.0.1 release
+## Install
 
-1. Download `stremio-migaku-bridge-0.0.1.zip` from the GitHub release and extract it to a folder.
-2. Open `chrome://extensions` (or the equivalent page in your Chromium browser) and enable **Developer mode**.
-3. Choose **Load unpacked** and select the extracted folder containing `manifest.json`.
-4. Pin **Stremio Migaku Bridge** to the toolbar.
-5. Open a playable Stremio Web stream. If the extension icon shows the pointing-hand cue, click it to enable audio capture for that tab.
-6. Choose the primary subtitle track and click **Start learning**. Select an optional secondary track for display or card context.
-7. Click a parsed subtitle word to open Migaku. Use **Mine sentence** on a cue to capture audio and screenshot and create its Migaku sentence card.
+1. Extract this archive to a folder.
+2. Open `chrome://extensions` (or the equivalent Chromium extensions page) and enable Developer mode.
+3. Choose **Load unpacked** and select the extracted folder.
+4. In Chrome's Extensions menu, pin **Stremio Migaku Bridge** to the toolbar so its capture state stays visible.
+5. Open a Stremio Web stream. When recording needs activation, the extension icon shows the supplied pixel-art finger cursor over the Native icon. Click the icon; it changes to the ready icon after capture starts for that tab.
+6. Select subtitles and choose **Start learning**.
+7. Use **More subtitle browser controls** in the panel header to set automatic, horizontal, or vertical layout, adjust panel size, and change sentence text size.
 
-The first use of a media host may trigger a browser permission prompt. Grant access only for the stream you intend to use. Turn off Stremio's own captions if you want to avoid seeing both subtitle layers.
+Selected subtitle tracks are saved in extension storage. On a later page reload, opening the extension restores the saved tracks and opens the subtitle browser when permissions are available. Reopening the extension during the same session preserves the current browser instead of rebuilding the cue list. **Quick restore last session** reopens the browser or reloads saved tracks if no matching browser exists; it retries Migaku parsing only when the red alert is present. Migaku's initial parse watcher disconnects when the cue list is parsed. If Migaku does not parse the subtitles, the subtitle browser shows a red header alert with a **Retry Migaku parse** button. The bilingual on-screen captions sit slightly below Stremio's former subtitle position; turn off Stremio captions to avoid duplicate text.
 
-## Features
+The extension asks for access to the active Stremio tab. When a stream uses a separate media origin, Chromium may ask for optional permission to that origin. Grant only for streams you want to mine.
 
-- Migaku parsing and word status in the on-screen subtitle and subtitle browser.
-- Primary and optional secondary subtitle tracks.
-- Cue seeking, playback following, timing adjustment, and layout/size controls.
-- One-button sentence mining with cue audio and screenshot attached to the Migaku card workflow.
-- Quick restore of the selected subtitle tracks and subtitle browser after reopening the page.
-- Chinese, French, Japanese, and other languages supported by Migaku; Migaku's selected learning language controls parsing.
+## Language handling
 
-## Privacy and permissions
+The bridge passes primary subtitle text to Migaku's own parser using Migaku's selected learning language. It does not tokenize text or decide which words are known or unknown, and it does not block parsing based on a provider's possibly incorrect track-language label. Visible cue rows are sent in small batches with bounded retries and pacing. Migaku remains responsible for parsing, language, and word status. If cues still fail after retries, the panel shows a retry message.
 
-- No telemetry, analytics, or account-specific configuration.
-- Subtitle preferences are stored in the browser extension's local storage.
-- Subtitle text is sent to Migaku for its parser and word-status display. On a mining action, the selected word and sentence, captured cue audio, and screenshot are handed to Migaku Memory's card workflow.
-- Audio and screenshots are processed in memory; the extension does not write captured media to local files.
-- The extension requests access to Stremio Web and Migaku Memory. It can request optional access to a stream's media origin when needed for playback capture.
-- This project contains no browser profile, credentials, personal media, cards, logs, machine-specific paths, Native Messaging host, CDP/debugger permission, or Windows-only helper.
+## Privacy and implementation
 
-## Compatibility note
-
-Migaku's card workflow is reached through a page event used by the installed Migaku Memory application; Migaku does not document this as a third-party API. A Migaku update may change or remove it. The extension does not modify Migaku's extension. If Migaku's workflow changes, the bridge may need an update.
-
-Audio capture also depends on browser support and the stream format. Some DRM, HLS/DASH, unusual codecs, or provider restrictions can prevent capture even when video playback works.
-
-## Install from source
-
-Download or clone this repository, open `chrome://extensions`, enable **Developer mode**, choose **Load unpacked**, and select the `extension/` directory.
-
-## License
-
-Project code is MIT licensed. The bundled Mediabunny library has its own license in `extension/vendor/MEDIABUNNY-LICENSE.txt`.
+- Subtitle preferences stay in the browser's extension storage.
+- Captured cue audio and images are processed in memory for Migaku's card workflow; the extension does not write media to local files.
+- No Native Messaging host, OS automation, DevTools/CDP, or account-specific configuration is included.
+- Source code and the third-party media-library license are included in this archive.

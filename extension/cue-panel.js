@@ -31,28 +31,6 @@ export function pairSubtitleCues(cues, targetTrackNumber, secondaryTrackNumber) 
   });
 }
 
-export function capturedCueFiles(media) {
-  const files = [];
-  const types = {
-    audio: { mp3: 'audio/mpeg', m4a: 'audio/mp4', mp4: 'audio/mp4', wav: 'audio/wav',
-      ogg: 'audio/ogg', opus: 'audio/opus', webm: 'audio/webm', flac: 'audio/flac' },
-    image: { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp' },
-  };
-  for (const kind of ['audio', 'image']) {
-    const asset = media?.[kind];
-    const extension = String(asset?.extension || '').toLowerCase();
-    const type = types[kind][extension];
-    if (!type || typeof asset?.base64 !== 'string' || !asset.base64) continue;
-    try {
-      const binary = atob(asset.base64);
-      const bytes = new Uint8Array(binary.length);
-      for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
-      files.push(new File([bytes], `stremio-cue-${kind}.${extension}`, { type }));
-    } catch { /* Ignore a malformed asset; the other valid media can still be transferred. */ }
-  }
-  return files;
-}
-
 export function normalizeSubtitleWhitespace(text) {
   return String(text || '').replace(/\s+/g, ' ').trim();
 }
@@ -149,10 +127,6 @@ export function summarizeMigakuTokens(tokens) {
   };
 }
 
-export function shouldShowAsbPlayerLink(captureMode) {
-  return captureMode === 'asbplayer';
-}
-
 export function resolveMigakuTargetToken(tokens, clickedToken, preferClicked = false) {
   const candidates = [...tokens];
   if (preferClicked && clickedToken && candidates.includes(clickedToken)) return clickedToken;
@@ -207,7 +181,6 @@ export function chooseSubtitleBrowserLayout({ width, height, videoWidth, videoHe
 export function mountCuePanel(config) {
   // chrome.scripting serializes this function without module scope. Keep every
   // helper used by the injected panel inside the function body.
-  const usesStremioCapture = config.captureMode === 'native' || config.captureMediaFallback === true;
   const chooseLayout = (bounds) => {
     const viewportWidth = bounds.width;
     const viewportHeight = bounds.height;
@@ -374,9 +347,7 @@ export function mountCuePanel(config) {
   const rows = Array.isArray(config.rows) ? config.rows : [];
   if (!rows.length) return {
     ok: false,
-    reason: usesStremioCapture
-      ? 'Stremio returned no timed target subtitle cues.'
-      : 'ASBPlayer returned no target subtitle cues.',
+    reason: 'Stremio returned no timed target subtitle cues.',
   };
   const fullscreenRoot = document.fullscreenElement;
   const documentFullscreen = fullscreenRoot === document.documentElement || fullscreenRoot === document.body;
@@ -406,6 +377,7 @@ export function mountCuePanel(config) {
     oldHost.querySelector('#stremio-migaku-cue-browser')?.__stremioCleanup?.();
     oldHost.remove();
   }
+  document.querySelectorAll('#stremio-migaku-player-toolbar').forEach((toolbar) => toolbar.remove());
   document.getElementById('stremio-migaku-cue-browser')?.__stremioCleanup?.();
   document.getElementById('stremio-migaku-cue-browser')?.remove();
   document.querySelectorAll('#stremio-migaku-cue-browser-style').forEach((oldStyle) => oldStyle.remove());
@@ -413,6 +385,7 @@ export function mountCuePanel(config) {
   migakuRoot?.querySelector('#stremio-migaku-cue-browser')?.__stremioCleanup?.();
   migakuRoot?.querySelector('#stremio-migaku-cue-browser')?.remove();
   migakuRoot?.querySelector('#stremio-migaku-cue-browser-style')?.remove();
+  migakuRoot?.querySelector('#stremio-migaku-player-toolbar')?.remove();
   clearInterval(window.__stremioMigakuCueTimer);
 
   const theme = config.theme || {};
@@ -433,7 +406,7 @@ export function mountCuePanel(config) {
   style.id = 'stremio-migaku-cue-browser-style';
   style.textContent = `
     #stremio-migaku-cue-browser{--mg-bg:${colors.bg};--mg-surface:${colors.surface};--mg-surface-active:${colors.surfaceActive};--mg-surface-action:${colors.surfaceAction};--mg-border:${colors.border};--mg-border-active:${colors.borderActive};--mg-violet:${colors.violet};--mg-text:${colors.text};--mg-muted:${colors.muted};--mg-gradient:linear-gradient(180deg,${colors.orange},${colors.pink});position:absolute;z-index:2;inset:0 0 0 auto;width:min(500px,100%);min-width:min(320px,100%);height:100%;display:flex;flex-direction:column;overflow:hidden;color:var(--mg-text);background:radial-gradient(ellipse at 100% 0%,#2b2055 0%,transparent 45%),var(--mg-bg);border-left:1px solid #49376a;box-shadow:-14px 0 42px #0800158c;font:14px/1.45 ui-rounded,"Segoe UI",system-ui,sans-serif;color-scheme:dark;pointer-events:auto}
-    #stremio-migaku-cue-browser[hidden],#stremio-migaku-player-toolbar[hidden],#stremio-migaku-subtitle-overlay[hidden],#stremio-migaku-cue-browser .smb-asb-link[hidden],#stremio-migaku-cue-browser .smb-return[hidden],#stremio-migaku-cue-browser .smb-secondary-toggle[hidden]{display:none!important}
+    #stremio-migaku-cue-browser[hidden],#stremio-migaku-player-toolbar[hidden],#stremio-migaku-subtitle-overlay[hidden],#stremio-migaku-cue-browser .smb-return[hidden],#stremio-migaku-cue-browser .smb-secondary-toggle[hidden]{display:none!important}
     #stremio-migaku-cue-browser *{box-sizing:border-box}
     #stremio-migaku-cue-browser button{font:inherit;cursor:pointer}
     #stremio-migaku-cue-browser button:focus-visible,#stremio-migaku-cue-browser a:focus-visible{outline:2px solid var(--mg-violet);outline-offset:2px}
@@ -453,8 +426,6 @@ export function mountCuePanel(config) {
     #stremio-migaku-cue-browser .smb-heading{min-width:0;flex:1}
     #stremio-migaku-cue-browser h2{margin:0;overflow:hidden;color:var(--mg-text);font-size:18px;font-weight:750;line-height:1.2;text-overflow:ellipsis;white-space:nowrap}
     #stremio-migaku-cue-browser .smb-caption{display:none}
-    #stremio-migaku-cue-browser .smb-asb-link{flex:0 0 auto;padding:7px 10px;border:1px solid #574678;border-radius:999px;color:#e3d7f5;background:#30254f;font-size:11px;font-weight:700;text-decoration:none}
-    #stremio-migaku-cue-browser .smb-asb-link:hover{background:#49376c}
     #stremio-migaku-cue-browser .smb-tracks{display:flex;flex:0 0 auto;align-items:center;gap:6px;flex-wrap:wrap;padding:4px 12px;border-bottom:1px solid #2c2047;color:#d6cee5;font-size:11px}
     #stremio-migaku-cue-browser .smb-track{max-width:100%;overflow:hidden;padding:3px 8px;border:1px solid #443260;border-radius:999px;background:#211838;text-overflow:ellipsis;white-space:nowrap}
     #stremio-migaku-cue-browser .smb-track[data-role=target]{border-color:#795b9a;color:#f0defe;background:#35234f}
@@ -463,11 +434,6 @@ export function mountCuePanel(config) {
     #stremio-migaku-cue-browser .smb-filter-action{min-height:38px;padding:0 9px;border:1px solid #584574;border-radius:9px;color:#eee4fb;background:#30254f;font-size:11px;font-weight:700;white-space:nowrap}
     #stremio-migaku-cue-browser .smb-filter-action:disabled{opacity:.5;cursor:default}
     #stremio-migaku-cue-browser .smb-filter-count{flex:0 0 auto;color:#bcb1d0;font-size:10px;white-space:nowrap}
-    #stremio-migaku-cue-browser .smb-row-controls{display:flex;align-items:center;justify-content:center;gap:2px}
-    #stremio-migaku-cue-browser .smb-cue-select,#stremio-migaku-cue-browser .smb-bookmark{display:grid;width:36px;height:40px;place-items:center;padding:0;border:0;border-radius:8px;color:#bdb2d1;background:transparent;pointer-events:auto!important;touch-action:manipulation}
-    #stremio-migaku-cue-browser .smb-cue-select[aria-pressed=true]{color:#fff;background:#49376c}
-    #stremio-migaku-cue-browser .smb-bookmark[aria-pressed=true]{color:#ffd36b}
-    #stremio-migaku-cue-browser .smb-cue-select svg,#stremio-migaku-cue-browser .smb-bookmark svg{width:17px;height:17px;pointer-events:none}
     #stremio-migaku-player-toolbar .smb-return{display:block;width:auto;min-width:0;height:40px;padding:0 10px;border-radius:8px;color:#e8ceff;background:#ffffff12;font-size:12px;font-weight:700;white-space:nowrap}
     #stremio-migaku-player-toolbar .smb-return[hidden]{display:none}
     #stremio-migaku-cue-browser .smb-secondary-toggle{display:inline-flex;align-items:center;gap:6px;margin-left:auto;color:#c9bfd9;font-size:11px;white-space:nowrap;cursor:pointer}
@@ -477,7 +443,9 @@ export function mountCuePanel(config) {
     #stremio-migaku-cue-browser .smb-card[hidden]{display:none!important}
     #stremio-migaku-cue-browser .smb-card:hover{background:#211939;border-color:#574476}
     #stremio-migaku-cue-browser .smb-card[data-current=true]{border-color:var(--mg-border-active);background:var(--mg-surface-active)}
-    #stremio-migaku-cue-browser .smb-row{display:grid;grid-template-columns:minmax(0,1fr) 78px 44px 62px;align-items:center;gap:5px}
+    #stremio-migaku-cue-browser .smb-row{display:grid;grid-template-columns:minmax(0,1fr) 44px 62px;align-items:center;gap:5px}
+    #stremio-migaku-cue-browser .smb-card[data-selected=true]{border-color:#bd6eff;background:#30204f;box-shadow:inset 3px 0 #bd6eff}
+    #stremio-migaku-cue-browser .smb-target .migaku-token[data-smb-recommended-word=true]{padding:0 .08em;border-radius:2px;color:#17112b!important;background:#fff!important;box-decoration-break:clone;-webkit-box-decoration-break:clone}
     #stremio-migaku-cue-browser .smb-copy{min-width:0}
     #stremio-migaku-cue-browser .smb-card,#stremio-migaku-cue-browser .smb-row,#stremio-migaku-cue-browser .smb-copy,#stremio-migaku-cue-browser .smb-target,#stremio-migaku-cue-browser .smb-target *,#stremio-migaku-subtitle-overlay,#stremio-migaku-subtitle-overlay .smb-overlay-target,#stremio-migaku-subtitle-overlay .smb-overlay-target *{overflow:visible!important}
     #stremio-migaku-cue-browser .smb-mine{display:grid;width:44px;height:44px;min-width:44px;min-height:44px;place-items:center;padding:0;border:1px solid #584574;border-radius:10px;color:#f4eaff;background:#30254f;pointer-events:auto!important;touch-action:manipulation}
@@ -485,6 +453,7 @@ export function mountCuePanel(config) {
     #stremio-migaku-cue-browser .smb-mine:hover{border-color:var(--mg-violet);background:#49376c}
     #stremio-migaku-cue-browser .smb-mine:disabled{opacity:.58;cursor:wait}
     #stremio-migaku-cue-browser .smb-target{display:block;color:var(--mg-text);font-size:var(--smb-target-font-size,24px);font-weight:500;line-height:1.38;overflow-wrap:anywhere;user-select:text!important;-webkit-user-select:text!important}
+    #stremio-migaku-cue-browser .smb-target .migaku-token,#stremio-migaku-cue-browser .smb-target .migaku-token *{font-size:inherit!important;line-height:inherit!important}
     #stremio-migaku-cue-browser .smb-target .migaku-reading,#stremio-migaku-subtitle-overlay .smb-overlay-target .migaku-reading{display:none!important}
     #stremio-migaku-cue-browser .smb-secondary{display:block;margin-top:5px;color:#aaa1bf;font-size:var(--smb-secondary-font-size,16px);font-weight:450;line-height:1.3;overflow-wrap:anywhere}
     #stremio-migaku-cue-browser .smb-secondary[hidden]{display:none}
@@ -510,32 +479,34 @@ export function mountCuePanel(config) {
     #stremio-migaku-subtitle-overlay .smb-overlay-secondary{display:block;margin-top:1px;font-size:.84em;font-weight:500}
     #stremio-migaku-player-toolbar{position:absolute;z-index:3;top:max(12px,env(safe-area-inset-top));left:50%;display:flex;align-items:center;gap:3px;transform:translateX(-50%);padding:5px 7px;border:1px solid #ffffff36;border-radius:999px;background:#130d28d9;box-shadow:0 3px 14px #0008;backdrop-filter:blur(10px);pointer-events:auto;opacity:1;transition:opacity 150ms ease}
     #stremio-migaku-player-toolbar[data-visible="false"]{opacity:0;pointer-events:none}
-    #stremio-migaku-player-toolbar button{display:grid;width:36px;height:36px;place-items:center;padding:0;border:0;border-radius:50%;color:#fff;background:transparent;font:600 13px/1 system-ui;cursor:pointer}
+    #stremio-migaku-player-toolbar button{display:grid;width:36px;height:36px;place-items:center;padding:0;border:0;border-radius:50%;color:#fff;background:transparent;font:600 13px/1 system-ui;cursor:pointer;transition:transform 110ms ease,background-color 110ms ease}
     #stremio-migaku-player-toolbar button:hover,#stremio-migaku-player-toolbar button[aria-pressed="true"]{background:#ffffff24}
+    #stremio-migaku-player-toolbar button:active{transform:scale(.9);background:#bd6eff66}
     #stremio-migaku-player-toolbar button:focus-visible{outline:2px solid #bd6eff;outline-offset:1px}
     #stremio-migaku-player-toolbar svg{width:18px;height:18px;pointer-events:none}
     #stremio-migaku-player-toolbar .smb-offset{width:54px;border-radius:8px;color:#e9dfff;font:600 11px ui-monospace,monospace}
     #stremio-migaku-player-settings .smb-offset-settings{display:flex;align-items:center;gap:5px}
     #stremio-migaku-player-settings .smb-offset-settings output{min-width:48px;text-align:center;color:#e9dfff;font:600 11px ui-monospace,monospace}
-    #stremio-migaku-player-settings{position:absolute;z-index:4;top:60px;left:50%;width:min(320px,calc(100% - 24px));transform:translateX(-50%);padding:12px;border:1px solid #584574;border-radius:14px;background:#202047f2;color:#fff;box-shadow:0 8px 28px #0009;font:13px/1.4 system-ui;pointer-events:auto}
+    #stremio-migaku-player-settings{position:absolute;z-index:4;top:60px;left:50%;width:min(320px,calc(100vw - 16px));max-width:calc(100vw - 16px);transform:translateX(-50%);padding:10px;border:1px solid #584574;border-radius:14px;background:#202047f2;color:#fff;box-shadow:0 8px 28px #0009;font:13px/1.4 system-ui;pointer-events:auto}
     #stremio-migaku-player-settings[hidden]{display:none}
     #stremio-migaku-player-settings .smb-setting-row{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:12px;min-height:48px;padding:4px 2px;color:#e5ddef}
     #stremio-migaku-player-settings label.smb-setting-row{cursor:pointer}
     #stremio-migaku-player-settings .smb-setting-row>span:first-child{min-width:0;line-height:1.3}
     #stremio-migaku-player-settings .smb-setting-controls{display:flex;align-items:center;gap:6px}
     #stremio-migaku-player-settings input[type=checkbox]{-webkit-appearance:checkbox!important;appearance:auto!important;display:inline-block!important;position:static!important;width:18px!important;height:18px!important;min-width:18px!important;min-height:18px!important;flex:0 0 18px;margin:0!important;opacity:1!important;visibility:visible!important;pointer-events:auto!important;accent-color:#bd6eff}
-    #stremio-migaku-player-settings button{display:inline-grid;place-items:center;box-sizing:border-box;width:48px!important;height:48px!important;min-width:48px!important;min-height:48px!important;flex:0 0 48px;overflow:visible!important;padding:0;border:1px solid #584574;border-radius:6px;color:#fff;background:#30254f;pointer-events:auto!important;position:relative;z-index:1;touch-action:manipulation;user-select:none;-webkit-user-select:none}
+    #stremio-migaku-player-settings button{display:inline-grid;place-items:center;box-sizing:border-box;width:48px!important;height:48px!important;min-width:48px!important;min-height:48px!important;flex:0 0 48px;overflow:visible!important;padding:0;border:1px solid #584574;border-radius:8px;color:#fff;background:#30254f;pointer-events:auto!important;position:relative;z-index:1;touch-action:manipulation;user-select:none;-webkit-user-select:none;transition:transform 110ms ease,background-color 110ms ease,box-shadow 110ms ease}
+    #stremio-migaku-player-settings button:active{transform:scale(.92);background:#63448f;box-shadow:0 0 0 3px #bd6eff3d}
     #stremio-migaku-player-settings button::before,#stremio-migaku-player-settings button::after{pointer-events:none!important}
-    #stremio-migaku-player-settings select{box-sizing:border-box;max-width:210px;min-height:44px;padding:0 10px;border:1px solid #584574;border-radius:10px;color:#fff;background:#30254f;font:inherit;pointer-events:auto;touch-action:manipulation}
+    #stremio-migaku-player-settings select{box-sizing:border-box;width:100%;max-width:100%;min-width:0;min-height:44px;padding:0 10px;border:1px solid #584574;border-radius:10px;color:#fff;background:#30254f;font:inherit;pointer-events:auto;touch-action:manipulation}
     #stremio-migaku-player-settings output{min-width:48px;text-align:center;color:#e9dfff;font:600 12px ui-monospace,monospace}
-    #stremio-migaku-player-settings[data-anchor=browser]{left:auto;right:12px;transform:none}
+    #stremio-migaku-player-settings[data-anchor=browser]{left:auto;right:8px;transform:none}
     #stremio-migaku-cue-browser .smb-close,#stremio-migaku-cue-browser .smb-hide-header,#stremio-migaku-cue-browser .smb-more-settings{display:grid;flex:0 0 48px;box-sizing:border-box;width:48px!important;height:48px!important;min-width:48px!important;min-height:48px!important;place-items:center;padding:0;border-radius:8px;pointer-events:auto!important;touch-action:manipulation;position:relative;z-index:1}
     #stremio-migaku-cue-browser .smb-close svg,#stremio-migaku-cue-browser .smb-hide-header svg,#stremio-migaku-cue-browser .smb-more-settings svg{width:18px;height:18px;pointer-events:none}
     #stremio-migaku-edge-restore{width:56px;height:56px;min-width:56px;min-height:56px;pointer-events:auto!important;touch-action:manipulation}
     #stremio-migaku-player-toolbar button{width:48px;height:48px;min-width:48px;min-height:48px;pointer-events:auto!important;touch-action:manipulation;position:relative;z-index:1}
     #stremio-migaku-player-toolbar button svg{pointer-events:none}
     #stremio-migaku-player-settings[data-anchor=browser]{max-height:min(70vh,560px);overflow-y:auto;overscroll-behavior:contain}
-    @media(max-width:560px){#stremio-migaku-cue-browser{width:100%;min-width:0;border-left:0}#stremio-migaku-player-toolbar{gap:0;padding:3px}#stremio-migaku-player-toolbar button{width:48px;height:48px}#stremio-migaku-player-toolbar .smb-offset-control{display:none}#stremio-migaku-cue-browser .smb-row{grid-template-columns:minmax(0,1fr) 70px 44px 62px;gap:3px}#stremio-migaku-cue-browser .smb-cue-select,#stremio-migaku-cue-browser .smb-bookmark{width:32px}#stremio-migaku-cue-browser .smb-mine{width:44px;height:44px;min-height:44px}#stremio-migaku-cue-browser .smb-media-transfer{min-height:44px}#stremio-migaku-cue-browser .smb-target{font-size:var(--smb-target-font-size,24px)}}
+    @media(max-width:560px){#stremio-migaku-cue-browser{width:100%;min-width:0;border-left:0}#stremio-migaku-player-toolbar{gap:0;padding:3px}#stremio-migaku-player-toolbar button{width:48px;height:48px}#stremio-migaku-player-toolbar .smb-offset-control{display:none}#stremio-migaku-cue-browser .smb-row{grid-template-columns:minmax(0,1fr) 44px 62px;gap:3px}#stremio-migaku-cue-browser .smb-mine{width:44px;height:44px;min-height:44px}#stremio-migaku-cue-browser .smb-target{font-size:var(--smb-target-font-size,30px)}}
     @media(hover:none) and (pointer:coarse){#stremio-migaku-cue-browser .smb-card{content-visibility:auto;contain-intrinsic-size:auto 120px}}
     @media(prefers-reduced-motion:reduce){#stremio-migaku-cue-browser *{scroll-behavior:auto!important;transition:none!important}}
   `;
@@ -608,15 +579,6 @@ export function mountCuePanel(config) {
   mediaTitle.textContent = config.title || 'Stremio';
   heading.append(mediaTitle);
   titleRow.append(close, heading, moreSettingsButton, hideHeader);
-  if (config.captureMode === 'asbplayer') {
-    const asbLink = document.createElement('a');
-    asbLink.className = 'smb-asb-link';
-    asbLink.href = 'https://app.asbplayer.dev';
-    asbLink.target = '_blank';
-    asbLink.rel = 'noreferrer';
-    asbLink.textContent = 'ASBPlayer ↗';
-    titleRow.append(asbLink);
-  }
   header.append(titleRow, parserAlert);
 
   const trackBar = document.createElement('div');
@@ -669,6 +631,8 @@ export function mountCuePanel(config) {
   const elements = [];
   let refreshCueList = () => {};
   let filteredCueItems = () => elements;
+  let refreshRecommendedWords = () => {};
+  let cueListRefreshFrame = 0;
   const filterBar = document.createElement('div');
   filterBar.className = 'smb-filterbar';
   const filterSelect = document.createElement('select');
@@ -707,7 +671,6 @@ export function mountCuePanel(config) {
   mineSelectedButton.className = 'smb-filter-action';
   mineSelectedButton.textContent = 'Mine selected';
   mineSelectedButton.setAttribute('aria-label', 'Create Migaku cards for selected subtitles in order');
-  mineSelectedButton.hidden = config.captureMode !== 'native';
   const filterCount = document.createElement('span');
   filterCount.className = 'smb-filter-count';
   filterCount.setAttribute('aria-live', 'polite');
@@ -715,11 +678,11 @@ export function mountCuePanel(config) {
   const bookmarkScope = `${location.origin}${location.pathname}${location.hash}|${config.title || ''}|${config.targetLabel || ''}`;
   const bookmarkStorageKey = `smbCueBookmarks:${encodeURIComponent(bookmarkScope).slice(0, 220)}`;
   const bookmarkedCueIds = new Set();
+  let bookmarkSelectedButton = null;
   let currentVisibleCount = 0;
   void chrome.storage.local.get(bookmarkStorageKey).then((stored) => {
     const saved = stored?.[bookmarkStorageKey];
     if (Array.isArray(saved)) for (const id of saved) if (typeof id === 'string') bookmarkedCueIds.add(id);
-    for (const item of elements) item.bookmarkButton.setAttribute('aria-pressed', String(bookmarkedCueIds.has(item.id)));
     refreshCueList();
   }).catch(() => {});
   const updateSelectionCount = () => {
@@ -728,6 +691,7 @@ export function mountCuePanel(config) {
     clearSelectionButton.disabled = selectedCount === 0;
     selectFilteredButton.disabled = currentVisibleCount === 0;
     mineSelectedButton.disabled = selectedCount === 0;
+    if (bookmarkSelectedButton) bookmarkSelectedButton.disabled = selectedCount === 0;
   };
   const migakuRelayRequest = (methodName, detail, timeoutMs = 12000) => new Promise((resolve, reject) => {
     const msgId = `stremio-migaku-${crypto.randomUUID()}`;
@@ -770,6 +734,7 @@ export function mountCuePanel(config) {
             if (!Number.isFinite(count)) throw new Error('Migaku did not return the selected language’s known-word count.');
             recommendationKnownWordCount = count;
             recommendationLanguage = language;
+            refreshRecommendedWords();
           }
         }
         await Promise.all(elements.map((item) => ensureMigakuTokens(item).catch(() => null)));
@@ -792,14 +757,14 @@ export function mountCuePanel(config) {
   selectFilteredButton.addEventListener('click', () => {
     for (const item of filteredCueItems()) {
       item.selected = true;
-      item.selectButton.setAttribute('aria-pressed', 'true');
+      item.card.dataset.selected = 'true';
     }
     refreshCueList();
   });
   clearSelectionButton.addEventListener('click', () => {
     for (const item of elements) {
       item.selected = false;
-      item.selectButton.setAttribute('aria-pressed', 'false');
+      delete item.card.dataset.selected;
     }
     refreshCueList();
   });
@@ -830,25 +795,16 @@ export function mountCuePanel(config) {
   let cancelMigakuParser = () => {};
   parserRetryButton.addEventListener('click', () => retryMigakuParsing());
 
-  const mediaTransfer = document.createElement('button');
-  mediaTransfer.type = 'button';
-  mediaTransfer.className = 'smb-media-transfer';
-  mediaTransfer.textContent = 'Drag media into Migaku';
-  mediaTransfer.title = 'Drag the captured sentence audio and screenshot into Migaku Card Creator. Media stays in memory.';
-  mediaTransfer.draggable = false;
-  mediaTransfer.hidden = config.captureMode !== 'asbplayer';
   const dock = document.createElement('footer');
   dock.className = 'smb-dock';
   dock.hidden = true;
-  if (config.captureMode === 'asbplayer') dock.append(mediaTransfer);
   dock.append(status);
   const syncDockVisibility = () => {
     status.title = status.textContent.trim();
-    dock.hidden = (config.captureMode !== 'asbplayer' || mediaTransfer.hidden) && !status.textContent.trim();
+    dock.hidden = !status.textContent.trim();
   };
   const dockObserver = new MutationObserver(syncDockVisibility);
   dockObserver.observe(status, { childList: true, characterData: true, subtree: true });
-  if (config.captureMode === 'asbplayer') dockObserver.observe(mediaTransfer, { attributes: true, attributeFilter: ['hidden'] });
   rows.forEach((row, index) => {
     const id = String(row.id || `${row.start}:${row.end}:${index}`);
     const card = document.createElement('article');
@@ -869,29 +825,20 @@ export function mountCuePanel(config) {
     mine.title = 'Mine sentence';
     mine.setAttribute('aria-label', 'Mine sentence');
 
-    const rowControls = document.createElement('div');
-    rowControls.className = 'smb-row-controls';
-    const selectButton = document.createElement('button');
-    selectButton.type = 'button';
-    selectButton.className = 'smb-cue-select';
-    selectButton.setAttribute('aria-label', 'Select subtitle');
-    selectButton.setAttribute('aria-pressed', 'false');
-    selectButton.innerHTML = '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="3.5" width="13" height="13" rx="3"/><path d="m6.5 10 2.2 2.2 4.8-5"/></svg>';
-    const bookmarkButton = document.createElement('button');
-    bookmarkButton.type = 'button';
-    bookmarkButton.className = 'smb-bookmark';
-    bookmarkButton.setAttribute('aria-label', 'Bookmark subtitle');
-    bookmarkButton.setAttribute('aria-pressed', 'false');
-    bookmarkButton.innerHTML = '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m10 2.5 2.3 4.7 5.2.8-3.8 3.7.9 5.3-4.6-2.5-4.6 2.5.9-5.3-3.8-3.7 5.2-.8L10 2.5Z"/></svg>';
-    rowControls.append(selectButton, bookmarkButton);
-
     let target = document.createElement('span');
     target.className = 'smb-target';
     target.classList.add('notranslate');
     target.lang = migakuLanguage;
     target.textContent = normalizeText(row.target);
     let clickedMigakuToken = null;
+    let suppressNextCardClick = false;
     card.addEventListener('click', (event) => {
+      if (suppressNextCardClick) {
+        suppressNextCardClick = false;
+        event.preventDefault();
+        event.stopPropagation();
+        return;
+      }
       const token = event.composedPath().find((entry) => entry?.nodeType === 1
         && entry.classList?.contains('migaku-token'));
       if (token && target.contains(token)) clickedMigakuToken = token;
@@ -944,26 +891,35 @@ export function mountCuePanel(config) {
       second.hidden = true;
       copy.append(second);
     }
-    rowLayout.append(copy, rowControls, mine, time);
+    rowLayout.append(copy, mine, time);
     card.append(rowLayout);
     list.append(card);
-    const cueItem = { id, row, card, target, mineButton: mine, selectButton, bookmarkButton, selected: false };
-    selectButton.addEventListener('click', (event) => {
-      event.preventDefault();
-      event.stopPropagation();
-      cueItem.selected = !cueItem.selected;
-      selectButton.setAttribute('aria-pressed', String(cueItem.selected));
-      refreshCueList();
+    const cueItem = { id, row, card, target, mineButton: mine, selected: false };
+    let holdTimer = 0;
+    let holdX = 0;
+    let holdY = 0;
+    const cancelHold = () => { window.clearTimeout(holdTimer); holdTimer = 0; };
+    card.addEventListener('pointerdown', (event) => {
+      if (event.target.closest('button,.smb-time-jump')
+        || (event.pointerType === 'mouse' && event.button !== 0)) return;
+      holdX = event.clientX;
+      holdY = event.clientY;
+      cancelHold();
+      holdTimer = window.setTimeout(() => {
+        holdTimer = 0;
+        cueItem.selected = !cueItem.selected;
+        card.dataset.selected = String(cueItem.selected);
+        suppressNextCardClick = true;
+        window.setTimeout(() => { suppressNextCardClick = false; }, 1000);
+        refreshCueList();
+      }, 520);
     });
-    bookmarkButton.addEventListener('click', (event) => {
-      event.preventDefault();
-      event.stopPropagation();
-      if (bookmarkedCueIds.has(id)) bookmarkedCueIds.delete(id);
-      else bookmarkedCueIds.add(id);
-      bookmarkButton.setAttribute('aria-pressed', String(bookmarkedCueIds.has(id)));
-      void chrome.storage.local.set({ [bookmarkStorageKey]: [...bookmarkedCueIds] }).catch(() => {});
-      refreshCueList();
-    });
+    card.addEventListener('pointermove', (event) => {
+      if (Math.hypot(event.clientX - holdX, event.clientY - holdY) > 10) cancelHold();
+    }, { passive: true });
+    card.addEventListener('pointerup', cancelHold, { passive: true });
+    card.addEventListener('pointercancel', cancelHold, { passive: true });
+    card.addEventListener('pointerleave', cancelHold, { passive: true });
     target.addEventListener('click', () => {
       if (target.dataset.smbMigakuParseState !== 'ready') void ensureMigakuTokens(cueItem).catch(() => {});
     });
@@ -1022,13 +978,14 @@ export function mountCuePanel(config) {
     for (const item of elements) {
       const stats = cueStats(item);
       const parsed = item.target.dataset.smbMigakuParseState === 'ready' && Boolean(stats);
+      const recommended = parsed && recommendationLanguage === item.target.dataset.smbMigakuLanguage
+        && isMigakuRecommendedSentence(item.row.target, stats, recommendationKnownWordCount);
       let matches = false;
       switch (filter) {
         case 'all': matches = true; break;
         case 'bookmarked': matches = bookmarkedCueIds.has(item.id); break;
         case 'selected': matches = item.selected; break;
-        case 'recommended': matches = parsed && recommendationLanguage === item.target.dataset.smbMigakuLanguage
-          && isMigakuRecommendedSentence(item.row.target, stats, recommendationKnownWordCount); break;
+        case 'recommended': matches = recommended; break;
         case 'one-unknown': matches = parsed && stats.unknownCount === 1; break;
         case 'unique-one-unknown': {
           const term = parsed && stats.unknownCount === 1 ? stats.unknownTerms[0] : '';
@@ -1044,7 +1001,6 @@ export function mountCuePanel(config) {
         default: matches = true;
       }
       item.card.hidden = !matches;
-      item.selectButton.dataset.filtered = String(matches);
       if (matches) visible.push(item);
     }
     const bookmarkedOption = filterSelect.querySelector('option[value="bookmarked"]');
@@ -1053,7 +1009,13 @@ export function mountCuePanel(config) {
     updateSelectionCount();
     return visible;
   };
-  refreshCueList = () => { filteredCueItems(); };
+  refreshCueList = () => {
+    if (cueListRefreshFrame) return;
+    cueListRefreshFrame = window.requestAnimationFrame(() => {
+      cueListRefreshFrame = 0;
+      filteredCueItems();
+    });
+  };
   refreshCueList();
   let bulkMineInProgress = false;
   mineSelectedButton.addEventListener('click', async () => {
@@ -1099,6 +1061,21 @@ export function mountCuePanel(config) {
     const parseBatchDelayMs = 40;
     let parseBatchInFlight = false;
     const targetToItem = new WeakMap(elements.map((item) => [item.target, item]));
+    const refreshRecommendedWord = (item) => {
+      const tokens = item.target.querySelectorAll('.migaku-token');
+      for (const token of tokens) delete token.dataset.smbRecommendedWord;
+      const stats = cueStats(item);
+      if (!stats || recommendationLanguage !== item.target.dataset.smbMigakuLanguage
+        || !isMigakuRecommendedSentence(item.row.target, stats, recommendationKnownWordCount)) return;
+      const unknownTerm = stats.unknownTerms[0];
+      const unknown = [...tokens].find((token) =>
+        token.dataset.mgkKnownStatus === 'UNKNOWN'
+        && (token.dataset.mgkDictForm === unknownTerm || token.dataset.mgkTerm?.split(',').includes(unknownTerm)));
+      if (unknown) unknown.dataset.smbRecommendedWord = 'true';
+    };
+    refreshRecommendedWords = () => {
+      for (const item of elements) refreshRecommendedWord(item);
+    };
     const updateParserStatus = () => {
       if (parseFailures.size) {
         const count = parseFailures.size;
@@ -1200,6 +1177,8 @@ export function mountCuePanel(config) {
       target.dataset.smbMigakuLanguage = language;
       target.dataset.smbMigakuParseState = 'ready';
       target.dataset.smbMigakuStats = JSON.stringify(summarizeMigakuTokens(parsedTokens));
+      const item = targetToItem.get(target);
+      if (item) refreshRecommendedWord(item);
       refreshCueList();
       return [...target.querySelectorAll('.migaku-token')];
     };
@@ -1321,6 +1300,8 @@ export function mountCuePanel(config) {
       parserVisibilityObserver?.disconnect();
       parserVisibilityObserver = null;
       window.clearTimeout(parserFlushTimer);
+      if (cueListRefreshFrame) window.cancelAnimationFrame(cueListRefreshFrame);
+      cueListRefreshFrame = 0;
       for (const request of parseQueue.splice(0)) request.reject(new Error('Subtitle browser closed.'));
       parseResults.clear();
     };
@@ -1405,26 +1386,6 @@ export function mountCuePanel(config) {
     };
     ensureMigakuLanguageWatch();
   }
-
-  const frameStyles = new Map();
-  const lowerAsbFrames = () => {
-    for (const frame of document.querySelectorAll('iframe.asbplayer-ui-frame')) {
-      if (!frameStyles.has(frame)) {
-        frameStyles.set(frame, {
-          zIndex: [frame.style.getPropertyValue('z-index'), frame.style.getPropertyPriority('z-index')],
-          display: [frame.style.getPropertyValue('display'), frame.style.getPropertyPriority('display')],
-          visibility: [frame.style.getPropertyValue('visibility'), frame.style.getPropertyPriority('visibility')],
-          pointerEvents: [frame.style.getPropertyValue('pointer-events'), frame.style.getPropertyPriority('pointer-events')],
-        });
-      }
-      if (config.captureMode === 'native') {
-        frame.style.setProperty('display', 'none', 'important');
-      } else {
-        frame.style.setProperty('z-index', '2147483645', 'important');
-      }
-    }
-  };
-  lowerAsbFrames();
 
   let active;
   let scrollTimer;
@@ -1576,7 +1537,7 @@ export function mountCuePanel(config) {
     ['position', 'left', 'right', 'top', 'bottom', 'width', 'height'].map((property) => [property, layer.style.getPropertyValue(property)]),
   )]));
   let subtitleOffsetMs = 0;
-  let subtitleFontSize = 24;
+  let subtitleFontSize = 0;
   let railWidth = 500;
   let orientationMode = 'auto';
   let bottomPanelHeightPercent = 30;
@@ -1593,9 +1554,9 @@ export function mountCuePanel(config) {
       return;
     }
     const layout = chooseLayout(bounds);
-    const responsiveFontSize = bounds.width <= 560
-      ? Math.min(subtitleFontSize, Math.max(16, Math.min(22, bounds.width * 0.052)))
-      : subtitleFontSize;
+    const autoFontSize = Math.min(34, Math.max(20, bounds.width * 0.085));
+    const preferredFontSize = subtitleFontSize || autoFontSize;
+    const responsiveFontSize = preferredFontSize;
     const responsiveSecondaryFontSize = Math.max(12, Math.min(16, responsiveFontSize * 0.72));
     const responsiveTextStyle = `--smb-target-font-size:${responsiveFontSize}px;--smb-secondary-font-size:${responsiveSecondaryFontSize}px;`;
     if (layout.orientation === 'bottom') {
@@ -1632,6 +1593,12 @@ export function mountCuePanel(config) {
       controlBarLayer.style.setProperty('left', '0');
       controlBarLayer.style.setProperty('right', `${effectiveRailWidth}px`);
       controlBarLayer.style.setProperty('width', 'auto');
+      const originalControlsLayout = layoutBaseline.get(controlBarLayer);
+      for (const property of ['top', 'bottom']) {
+        const value = originalControlsLayout?.[property] || '';
+        if (value) controlBarLayer.style.setProperty(property, value);
+        else controlBarLayer.style.removeProperty(property);
+      }
     }
   };
   const toolbar = document.createElement('nav');
@@ -1640,6 +1607,7 @@ export function mountCuePanel(config) {
   toolbar.dataset.visible = 'true';
   const toolbarButton = (name, label, glyph, title = label) => {
     const button = document.createElement('button');
+    button.dataset.action = name;
     button.type = 'button';
     button.setAttribute('aria-label', label);
     button.title = title;
@@ -1650,6 +1618,7 @@ export function mountCuePanel(config) {
   const icon = (path) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${path}</svg>`;
   const logoButton = toolbarButton('logo', 'Hide subtitle browser header', '<b style="font-size:15px">M</b>');
   const mineCurrentButton = toolbarButton('mine', 'Mine current sentence', icon('<path d="M5 3h9l5 5v5M14 3v5h5M5 3v18h7m5-5v7m-3.5-3.5h7"/>'));
+  bookmarkSelectedButton = toolbarButton('bookmark', 'Bookmark selected subtitles', icon('<path d="M6 4.5h12v15l-6-3.8-6 3.8z"/>'));
   const transcriptButton = toolbarButton('transcript', 'Open subtitle browser', icon('<path d="M4 5h16M4 10h16M4 15h10M4 20h10"/>'));
   transcriptButton.setAttribute('aria-pressed', 'false');
   const settingsButton = toolbarButton('settings', 'Learning settings', icon('<path d="M4 6h16M4 12h16M4 18h16"/><circle cx="9" cy="6" r="2" fill="#202047"/><circle cx="15" cy="12" r="2" fill="#202047"/><circle cx="11" cy="18" r="2" fill="#202047"/>'));
@@ -1696,12 +1665,14 @@ export function mountCuePanel(config) {
   const fontLabel = document.createElement('span');
   fontLabel.setAttribute('aria-hidden', 'true');
   fontLabel.textContent = 'A';
-  fontControls.append(fontLabel);
   const fontDown = document.createElement('button');
   fontDown.type = 'button'; fontDown.className = 'smb-stepper'; fontDown.textContent = '−'; fontDown.setAttribute('aria-label', 'Decrease subtitle text size');
+  const fontValue = document.createElement('output');
+  fontValue.setAttribute('aria-live', 'polite');
+  fontValue.textContent = 'Auto';
   const fontUp = document.createElement('button');
   fontUp.type = 'button'; fontUp.className = 'smb-stepper'; fontUp.textContent = '+'; fontUp.setAttribute('aria-label', 'Increase subtitle text size');
-  fontControls.append(fontDown, fontUp);
+  fontControls.append(fontLabel, fontDown, fontValue, fontUp);
   makeSetting('Subtitle text size', fontControls);
   const widthControls = document.createElement('span');
   widthControls.className = 'smb-setting-controls';
@@ -1767,14 +1738,22 @@ export function mountCuePanel(config) {
     if (settingsMenu.dataset.anchor !== 'browser') return;
     const panelRect = panel.getBoundingClientRect();
     const rootRect = playerRoot.getBoundingClientRect();
-    const viewportHeight = document.documentElement.clientHeight || window.innerHeight;
-    const maxMenuHeight = Math.min(560, viewportHeight * 0.7, viewportHeight - 24);
-    const minTop = rootRect.top + 8;
-    const maxTop = Math.max(minTop, viewportHeight - maxMenuHeight - 8);
-    const preferredTop = panelRect.top + Math.min(56, panelRect.height * 0.2);
-    const viewportTop = Math.max(minTop, Math.min(preferredTop, maxTop));
-    settingsMenu.style.top = `${viewportTop - rootRect.top}px`;
-    settingsMenu.style.maxHeight = `${Math.max(160, Math.min(maxMenuHeight, viewportHeight - viewportTop - 8))}px`;
+    const viewport = window.visualViewport;
+    const viewportLeft = viewport?.offsetLeft || 0;
+    const viewportTop = viewport?.offsetTop || 0;
+    const viewportWidth = viewport?.width || document.documentElement.clientWidth || window.innerWidth;
+    const viewportHeight = viewport?.height || document.documentElement.clientHeight || window.innerHeight;
+    const menuWidth = Math.max(0, Math.min(320, viewportWidth - 16));
+    const menuHeight = Math.max(0, Math.min(560, viewportHeight - 16));
+    const desiredLeft = panelRect.right - menuWidth - 12;
+    const left = Math.max(viewportLeft + 8, Math.min(desiredLeft, viewportLeft + viewportWidth - menuWidth - 8));
+    const desiredTop = panelRect.top + Math.min(56, panelRect.height * 0.2);
+    const top = Math.max(viewportTop + 8, Math.min(desiredTop, viewportTop + viewportHeight - menuHeight - 8));
+    settingsMenu.style.width = `${menuWidth}px`;
+    settingsMenu.style.left = `${left - rootRect.left}px`;
+    settingsMenu.style.right = 'auto';
+    settingsMenu.style.top = `${top - rootRect.top}px`;
+    settingsMenu.style.maxHeight = `${Math.max(0, Math.min(menuHeight, viewportTop + viewportHeight - top - 8))}px`;
   };
   const toggleSettings = (anchor) => {
     const opening = settingsMenu.hidden;
@@ -1917,14 +1896,16 @@ export function mountCuePanel(config) {
     void chrome.storage.local.set({ subtitleBrowserWidth: railWidth }).catch(() => {});
   };
   const changeSubtitleFontSize = (amount) => {
-    subtitleFontSize = Math.max(14, Math.min(30, subtitleFontSize + amount));
+    const measured = Number.parseFloat(getComputedStyle(panel).getPropertyValue('--smb-target-font-size'));
+    subtitleFontSize = Math.max(14, Math.min(34, (subtitleFontSize || measured || 26) + amount));
+    fontValue.textContent = subtitleFontSize + 'px';
     panel.style.setProperty('--smb-target-font-size', `${subtitleFontSize}px`);
     void chrome.storage.local.set({ subtitleFontSize }).catch(() => {});
   };
   orientationMode = 'auto';
   void chrome.storage.local.get({
     followPlayback: true,
-    subtitleFontSize: 24,
+    subtitleFontSize: 0,
     subtitleBrowserWidth: 500,
     subtitleOffsetMs: 0,
     subtitleBrowserOrientation: 'auto',
@@ -1934,13 +1915,16 @@ export function mountCuePanel(config) {
     followPlayback = followInput.checked;
     railWidth = Math.max(320, Math.min(560, Number(prefs.subtitleBrowserWidth) || 500));
     subtitleOffsetMs = Math.max(-10_000, Math.min(10_000, Number(prefs.subtitleOffsetMs) || 0));
-    subtitleFontSize = Math.max(14, Math.min(30, Number(prefs.subtitleFontSize) || 24));
+    subtitleFontSize = Number.isFinite(Number(prefs.subtitleFontSize)) && Number(prefs.subtitleFontSize) > 0
+      ? Math.max(14, Math.min(34, Number(prefs.subtitleFontSize))) : 0;
+    fontValue.textContent = subtitleFontSize ? subtitleFontSize + 'px' : 'Auto';
     orientationMode = ['auto', 'horizontal', 'vertical'].includes(prefs.subtitleBrowserOrientation)
       ? prefs.subtitleBrowserOrientation : 'auto';
     orientationInput.value = orientationMode;
     bottomPanelHeightPercent = Math.max(20, Math.min(65, Number(prefs.subtitlePanelHeightPercent) || 30));
     updatePanelHeightLabel();
-    panel.style.setProperty('--smb-target-font-size', `${subtitleFontSize}px`);
+    if (subtitleFontSize) panel.style.setProperty('--smb-target-font-size', `${subtitleFontSize}px`);
+    else panel.style.removeProperty('--smb-target-font-size');
     updateOffsetLabel();
     if (!panel.hidden) setSplitLayout(true);
     syncToolbarPosition();
@@ -1963,8 +1947,8 @@ export function mountCuePanel(config) {
   offsetSettingsLeft.addEventListener('click', () => updateOffset(-250));
   offsetSettingsRight.addEventListener('click', () => updateOffset(250));
   offsetValue.addEventListener('click', () => { subtitleOffsetMs = 0; updateOffsetLabel(); void chrome.storage.local.set({ subtitleOffsetMs: 0 }).catch(() => {}); });
-  fontDown.addEventListener('click', () => changeSubtitleFontSize(-1));
-  fontUp.addEventListener('click', () => changeSubtitleFontSize(1));
+  fontDown.addEventListener('click', () => changeSubtitleFontSize(-2));
+  fontUp.addEventListener('click', () => changeSubtitleFontSize(2));
   widthDown.addEventListener('click', () => changePanelWidth(-32));
   widthUp.addEventListener('click', () => changePanelWidth(32));
   heightDown.addEventListener('click', () => changePanelHeight(-5));
@@ -1974,10 +1958,21 @@ export function mountCuePanel(config) {
     else { status.textContent = 'No subtitle is active at the current playback position.'; status.dataset.tone = 'error'; panel.hidden = false; setSplitLayout(true); }
     showToolbar();
   });
+  bookmarkSelectedButton.addEventListener('click', () => {
+    const selectedItems = elements.filter((item) => item.selected);
+    if (!selectedItems.length) return;
+    for (const item of selectedItems) bookmarkedCueIds.add(item.id);
+    void chrome.storage.local.set({ [bookmarkStorageKey]: [...bookmarkedCueIds] }).catch(() => {});
+    refreshCueList();
+    status.textContent = `Bookmarked ${selectedItems.length} selected subtitle${selectedItems.length === 1 ? '' : 's'}.`;
+    status.dataset.tone = 'success';
+    showToolbar();
+  });
   const updatePlayerLayout = () => {
     if (!panel.hidden) setSplitLayout(true);
     syncToolbarPosition();
     syncSubtitleOverlayPosition();
+    positionSettingsMenu();
   };
   const onVisualViewportChange = () => updatePlayerLayout();
   window.visualViewport?.addEventListener('resize', onVisualViewportChange, { passive: true });
@@ -2010,12 +2005,9 @@ export function mountCuePanel(config) {
   });
 
   let pendingCaptureId = '';
-  let migakuCreatorOpened = false;
-  let migakuSendUnavailable = false;
   let captureInProgress = false;
   let activeMineButton = null;
   let captureTimeout;
-  let capturedFiles = [];
   let capturedMedia = null;
   let requestTargetWord = '';
   let requestCueText = '';
@@ -2037,55 +2029,6 @@ export function mountCuePanel(config) {
     activeMineButton.title = 'Mine sentence';
     activeMineButton = null;
   };
-  const filesFromMedia = (media) => {
-    const types = {
-      audio: { mp3: 'audio/mpeg', m4a: 'audio/mp4', mp4: 'audio/mp4', wav: 'audio/wav',
-        ogg: 'audio/ogg', opus: 'audio/opus', webm: 'audio/webm', flac: 'audio/flac' },
-      image: { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp' },
-    };
-    return ['audio', 'image'].flatMap((kind) => {
-      const asset = media?.[kind];
-      const extension = String(asset?.extension || '').toLowerCase();
-      const type = types[kind][extension];
-      if (!type || typeof asset?.base64 !== 'string' || !asset.base64) return [];
-      try {
-        const binary = atob(asset.base64);
-        const bytes = new Uint8Array(binary.length);
-        for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
-        return [new File([bytes], `stremio-cue-${kind}.${extension}`, { type })];
-      } catch { return []; }
-    });
-  };
-  const openMigakuCreator = () => new Promise((resolve) => {
-    if (!activeMigakuToken) {
-      migakuSendUnavailable = true;
-      resolve(false);
-      return;
-    }
-    let attempts = 0;
-    const attempt = () => {
-      const root = document.getElementById('MigakuShadowDom')?.shadowRoot;
-      const sendButton = [...(root?.querySelectorAll('button,[role="button"]') || [])]
-        .find((button) => {
-          const label = `${button.getAttribute('aria-label') || ''} ${button.id || ''} ${button.title || ''}`;
-          const visible = button.getClientRects().length > 0
-            && getComputedStyle(button).visibility !== 'hidden';
-          return visible && (/UiDictEntry\.send\.0/i.test(label)
-            || /send to card creator/i.test(button.textContent || ''));
-        });
-      if (sendButton) {
-        sendButton.click();
-        migakuCreatorOpened = true;
-        resolve(true);
-      } else if (attempts++ < 49) {
-        window.setTimeout(attempt, 100);
-      } else {
-        migakuSendUnavailable = true;
-        resolve(false);
-      }
-    };
-    attempt();
-  });
   const requestCueCapture = (startMs, endMs, cueText = '', mineButton = null, translation = '') => {
     if (pendingCaptureId || captureInProgress) return Promise.resolve({ ok: false, error: 'Another sentence capture is active.' });
     const completion = new Promise((resolve) => { resolveCueCapture = resolve; });
@@ -2097,35 +2040,15 @@ export function mountCuePanel(config) {
       activeMineButton.title = 'Capturing sentence';
       activeMineButton.setAttribute('aria-busy', 'true');
     }
-    migakuCreatorOpened = false;
-    migakuSendUnavailable = false;
     requestCueText = String(cueText).slice(0, 5000);
     requestTranslation = normalizeText(translation).slice(0, 5000);
     requestCueStartMs = startMs;
     requestCueEndMs = endMs;
     requestVideoStartTime = video.currentTime;
     pendingCaptureId = crypto.randomUUID();
-    status.textContent = usesStremioCapture
-      ? 'Capturing this sentence from Stremio…'
-      : 'ASBPlayer is capturing this sentence. Migaku opens when the capture finishes…';
+    status.textContent = 'Capturing this sentence from Stremio…';
     status.dataset.tone = '';
-    if (usesStremioCapture) {
-      void captureStremioCue(pendingCaptureId, startMs, endMs, requestCueText);
-      return completion;
-    }
-    document.dispatchEvent(new CustomEvent('stremio-addon-bridge:capture', {
-      detail: JSON.stringify({ requestId: pendingCaptureId, startMs, endMs, cueText: requestCueText }),
-    }));
-    captureTimeout = window.setTimeout(() => {
-      if (!pendingCaptureId) return;
-      pendingCaptureId = '';
-      captureInProgress = false;
-      activeMigakuToken = null;
-      releaseMineButton();
-      status.textContent = 'Migaku lookup is ready. ASBPlayer did not respond; check its extension approval.';
-      status.dataset.tone = 'error';
-      settleCueCapture({ ok: false, error: status.textContent });
-    }, Math.min(60_000, Math.max(30_000, Math.max(0, endMs - startMs) + 15_000)));
+    void captureStremioCue(pendingCaptureId, startMs, endMs, requestCueText);
     return completion;
   };
   const captureStremioCue = async (requestId, startMs, endMs, cueText) => {
@@ -2138,7 +2061,7 @@ export function mountCuePanel(config) {
     try {
       const captureState = await chrome.runtime.sendMessage({ type: 'tab-audio-capture-status' });
       if (!captureState?.running) {
-        throw new Error('Audio capture is not active. Click the Stremio Migaku Bridge icon once on this Stremio tab, then retry.');
+        throw new Error('Audio capture is not active. Click the Native extension icon once on this Stremio tab, then retry.');
       }
     let usesMediaSource = captureState.mode === 'media-source';
       const targetTime = startMs / 1000;
@@ -2254,23 +2177,6 @@ export function mountCuePanel(config) {
       settleCueCapture({ ok: false, error: status.textContent });
     }
   };
-  const captureResult = (event) => {
-    let response;
-    try { response = JSON.parse(event.detail); } catch { return; }
-    if (!pendingCaptureId || response.requestId !== pendingCaptureId) return;
-    pendingCaptureId = '';
-    clearTimeout(captureTimeout);
-    if (!response.ok) {
-      captureInProgress = false;
-      activeMigakuToken = null;
-      releaseMineButton();
-      status.textContent = response.error || 'ASBPlayer could not capture this cue.';
-      status.dataset.tone = 'error';
-      settleCueCapture({ ok: false, error: status.textContent });
-      return;
-    }
-    void finishAndSettleCapture(response.result || {});
-  };
   const finishAndSettleCapture = async (result) => {
     await finishCapture(result);
     settleCueCapture({ ok: status.dataset.tone === 'success', message: status.textContent });
@@ -2281,14 +2187,7 @@ export function mountCuePanel(config) {
         const stored = await chrome.runtime.sendMessage({ type: 'get-captured-cue-media', mediaKey: result.mediaKey });
         if (!stored?.ok) throw new Error(stored?.error || 'Captured media is no longer available.');
         capturedMedia = stored.media;
-        if (config.captureMode === 'asbplayer') {
-          capturedFiles = filesFromMedia(stored.media);
-          mediaTransfer.hidden = capturedFiles.length === 0;
-          mediaTransfer.draggable = capturedFiles.length > 0;
-          if (!capturedFiles.length) throw new Error('ASBPlayer returned no attachable audio or image files.');
-        }
       } catch (error) {
-        mediaTransfer.hidden = true;
         status.textContent = error.message || 'Could not prepare the in-memory media handoff.';
         status.dataset.tone = 'error';
         captureInProgress = false;
@@ -2315,85 +2214,44 @@ export function mountCuePanel(config) {
         return;
       }
     }
-    status.textContent = config.captureMode === 'native'
-      ? 'Cue captured. Sending it to Migaku Memory…'
-      : usesStremioCapture
-        ? 'Stremio capture finished. Opening Migaku Card Creator…'
-        : 'ASBPlayer capture finished. Opening Migaku Card Creator…';
+    status.textContent = 'Cue captured. Sending it to Migaku Memory…';
     if (activeMineButton) {
-      activeMineButton.setAttribute('aria-label', config.captureMode === 'native' ? 'Sending sentence to Migaku Memory' : 'Opening Migaku Card Creator');
-      activeMineButton.title = config.captureMode === 'native' ? 'Sending sentence to Migaku Memory' : 'Opening Migaku Card Creator';
+      activeMineButton.setAttribute('aria-label', 'Sending sentence to Migaku Memory');
+      activeMineButton.title = 'Sending sentence to Migaku Memory';
     }
-    if (config.captureMode === 'native') {
-      if (!capturedMedia || !requestTargetWord) {
-        status.textContent = 'Automatic Migaku card creation failed: parsed target word or captured media is missing.';
-        status.dataset.tone = 'error';
-        captureInProgress = false;
-        activeMigakuToken = null;
-        releaseMineButton();
-        return;
-      }
-        status.textContent = 'Sending the exact sentence, cue audio, and screenshot to Migaku Memory…';
-      try {
-        const saved = await chrome.runtime.sendMessage({
-          type: 'create-migaku-card',
-          card: {
-            targetWord: requestTargetWord,
-            sentence: normalizeText(requestCueText),
-            translation: requestTranslation,
-            media: capturedMedia,
-          },
-        });
-        if (!saved?.ok) throw new Error(saved?.error || 'Migaku did not confirm the saved card.');
-        status.textContent = saved.result?.saveConfirmed
-          ? `Migaku Memory confirmed creation of “${requestTargetWord}”. Check the saved card’s sentence audio and image.`
-          : `Migaku Memory handoff sent for “${requestTargetWord}”, but no save confirmation appeared. Check the visible Memory page before retrying.`;
-        status.dataset.tone = saved.result?.saveConfirmed ? 'success' : 'error';
-      } catch (error) {
-        status.textContent = `Automatic Migaku card creation failed: ${error.message || 'unknown error'}`;
-        status.dataset.tone = 'error';
-      }
-      capturedMedia = null;
+    if (!capturedMedia || !requestTargetWord) {
+      status.textContent = 'Automatic Migaku card creation failed: parsed target word or captured media is missing.';
+      status.dataset.tone = 'error';
       captureInProgress = false;
       activeMigakuToken = null;
       releaseMineButton();
       return;
     }
-    await openMigakuCreator();
-    if (result.audioCaptured && result.imageCaptured) {
-      status.textContent = usesStremioCapture
-        ? (migakuCreatorOpened
-          ? 'Card Creator open · audio and screenshot ready.'
-          : 'Audio and screenshot ready. Open Migaku Card Creator.')
-        : (migakuCreatorOpened
-          ? 'Card Creator open · audio and screenshot ready.'
-          : 'Audio and screenshot ready. Open Migaku Card Creator.');
-      status.dataset.tone = 'success';
-    } else if (result.historyAvailable) {
-      status.textContent = `Capture incomplete: ${result.audioCaptured ? 'audio captured' : 'audio missing'}, ${result.imageCaptured ? 'image captured' : 'image missing'}.`;
+    status.textContent = 'Sending the exact sentence, cue audio, and screenshot to Migaku Memory…';
+    try {
+      const saved = await chrome.runtime.sendMessage({
+        type: 'create-migaku-card',
+        card: {
+          targetWord: requestTargetWord,
+          sentence: normalizeText(requestCueText),
+          translation: requestTranslation,
+          media: capturedMedia,
+        },
+      });
+      if (!saved?.ok) throw new Error(saved?.error || 'Migaku did not confirm the saved card.');
+      status.textContent = saved.result?.saveConfirmed
+        ? `Migaku Memory confirmed creation of “${requestTargetWord}”. Check the saved card’s sentence audio and image.`
+        : `Migaku Memory handoff sent for “${requestTargetWord}”, but no save confirmation appeared. Check the visible Memory page before retrying.`;
+      status.dataset.tone = saved.result?.saveConfirmed ? 'success' : 'error';
+    } catch (error) {
+      status.textContent = `Automatic Migaku card creation failed: ${error.message || 'unknown error'}`;
       status.dataset.tone = 'error';
-    } else {
-      status.textContent = result.captureVerificationSupported === false
-        ? `${migakuCreatorOpened ? 'Migaku Card Creator opened after the cue finished. ' : migakuSendUnavailable ? 'The cue finished; use Migaku’s Send to Card Creator action. ' : 'The cue finished; Migaku lookup remains open. '}ASBPlayer accepted the cue, but this version cannot confirm audio or image.`
-        : usesStremioCapture
-          ? 'Capture completed, but audio or image is missing.'
-          : 'ASBPlayer accepted the cue, but its API cannot confirm audio or image.';
-      status.dataset.tone = '';
     }
-    if (capturedFiles.length) mediaTransfer.hidden = false;
+    capturedMedia = null;
     captureInProgress = false;
     activeMigakuToken = null;
     releaseMineButton();
   };
-  document.addEventListener('stremio-addon-bridge:capture-result', captureResult);
-  mediaTransfer.addEventListener('dragstart', (event) => {
-    if (!capturedFiles.length || !event.dataTransfer) {
-      event.preventDefault();
-      return;
-    }
-    event.dataTransfer.effectAllowed = 'copy';
-    for (const file of capturedFiles) event.dataTransfer.items.add(file);
-  });
   let panelClosed = false;
   const closePanel = () => {
     panel.hidden = true;
@@ -2421,7 +2279,6 @@ export function mountCuePanel(config) {
       clearTimeout(window.__stremioMigakuToolbarTimer);
       clearTimeout(scrollTimer);
       if (overlaySyncFrame) window.cancelAnimationFrame(overlaySyncFrame);
-      document.removeEventListener('stremio-addon-bridge:capture-result', captureResult);
       document.removeEventListener('fullscreenchange', onFullscreenChange);
       window.visualViewport?.removeEventListener('resize', onVisualViewportChange);
       window.visualViewport?.removeEventListener('scroll', onVisualViewportChange);
@@ -2443,20 +2300,6 @@ export function mountCuePanel(config) {
       captureInProgress = false;
       activeMigakuToken = null;
       releaseMineButton();
-      for (const [frame, state] of frameStyles) {
-        if (!frame.isConnected) continue;
-        try {
-          for (const [property, [value, priority]] of Object.entries({
-            'z-index': state.zIndex,
-            display: state.display,
-            visibility: state.visibility,
-            'pointer-events': state.pointerEvents,
-          })) {
-            if (value) frame.style.setProperty(property, value, priority);
-            else frame.style.removeProperty(property);
-          }
-        } catch { /* Still close the panel if ASBPlayer replaced an iframe during cleanup. */ }
-      }
     } finally {
       for (const [layer, properties] of layoutBaseline) {
         for (const [property, value] of Object.entries(properties)) {
@@ -2491,7 +2334,6 @@ export function mountCuePanel(config) {
   }, { capture: true });
 
   window.__stremioMigakuCueTimer = setInterval(() => {
-    lowerAsbFrames();
     const next = activeAt(video.currentTime * 1000 - subtitleOffsetMs);
     if (next !== active) setActiveCue(next);
     if (scrollTimer) clearTimeout(scrollTimer);

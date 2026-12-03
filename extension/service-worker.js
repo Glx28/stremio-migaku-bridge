@@ -1,4 +1,3 @@
-import { BUILD_VARIANT } from './variant.js';
 import { createMigakuCard } from './migaku-creator.js';
 import { shouldUseSourceAudioFallback } from './capture-state.js';
 
@@ -313,8 +312,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
 
   if (message?.type === 'create-migaku-card') {
-    if (!isStremioSender(sender) || BUILD_VARIANT !== 'native') {
-      sendResponse({ ok: false, error: 'Automatic Migaku card creation is unavailable in this Stremio bridge build.' });
+    if (!isStremioSender(sender)) {
+      sendResponse({ ok: false, error: 'Automatic Migaku card creation is available only from the Native Stremio bridge.' });
       return false;
     }
     void createMigakuCard(message.card, chrome)

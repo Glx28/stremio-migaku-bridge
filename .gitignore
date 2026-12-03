@@ -1,6 +1,10 @@
-/dist/
 *.zip
-.DS_Store
-Thumbs.db
-desktop.ini
-extension/icons/pointer-click-original.webp
+node_modules/
+dist/
+HANDOFF.md
+TEST-PROFILE.md
+UX-CONTRACT.md
+DESIGN.md
+MIGAKU-*.md
+premium-audit.json
+scripts/agent-only/

@@ -264,6 +264,10 @@ async function extractSourceCueMedia({ url, startMs, endMs }) {
   } catch (error) {
     if (error?.name === 'CueCaptureError') throw error;
     const detail = String(error?.message || '').replace(/https?:\/\/\S+/g, '[media-url]').slice(0, 160);
+    console.error('Stremio source cue extraction failed', {
+      name: error?.name || 'Error',
+      message: detail,
+    });
     throw cueCaptureError(`Could not read or decode the selected Stremio stream in this browser${detail ? `: ${detail}` : '.'}`);
   } finally {
     if (output?.state === 'started') await output.cancel().catch(() => {});

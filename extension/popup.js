@@ -1,7 +1,5 @@
 import { mountCuePanel } from './cue-panel.js';
 import { selectCaptureMode } from './capture-state.js';
-import { pairSubtitleCues } from './cue-panel.js';
-import { BUILD_VARIANT } from './variant.js';
 import {
   encodeSubtitleBase64, fetchSelectedSubtitle, inspectStremioPage, parseSubtitleCues, pairParsedSubtitleTracks, prepareSubtitleFile,
   mediaSourceOriginPatterns, subtitleOriginPattern,
@@ -19,7 +17,6 @@ let subtitles = [];
 let selectedLanguages = new Set();
 let pinnedLanguages = [];
 let languagesInitialized = false;
-let asbCaptureMediaSupported = null;
 
 applyTheme(document.documentElement);
 
@@ -32,8 +29,7 @@ function show(message, kind = '') {
 }
 
 function setCaptureStatus(message) {
-  const target = BUILD_VARIANT === 'asbplayer' ? $('asb-capture-status') : $('capture-status');
-  if (target) target.textContent = message;
+  $('capture-status').textContent = message;
 }
 
 async function evaluateInStremio(func, args = [], world = 'MAIN') {
@@ -119,15 +115,12 @@ function cleanupCuePanel() {
 }
 
 async function startDirectTabCapture() {
-  const useFallback = BUILD_VARIANT === 'asbplayer' && asbCaptureMediaSupported === false;
-  if (BUILD_VARIANT !== 'native' && !useFallback) return false;
   if (!activeTab?.id || new URL(activeTab.url).origin !== 'https://web.stremio.com') {
     throw new Error('Open a Stremio stream before starting learning.');
   }
-  if (useFallback && !await chrome.permissions.contains({ permissions: ['tabCapture', 'offscreen'] })) return false;
   const tabCaptureAvailable = typeof chrome.tabCapture?.getMediaStreamId === 'function'
     && typeof chrome.offscreen?.createDocument === 'function';
-  if (!tabCaptureAvailable && (BUILD_VARIANT !== 'native' || !chrome.offscreen?.createDocument)) {
+  if (!tabCaptureAvailable && !chrome.offscreen?.createDocument) {
     throw new Error('This browser cannot capture Stremio audio for the selected stream.');
   }
   const status = await chrome.runtime.sendMessage({ type: 'tab-audio-capture-status', tabId: activeTab.id });
@@ -135,7 +128,7 @@ async function startDirectTabCapture() {
     setCaptureStatus('Stremio cue capture is ready for this session.');
     return true;
   }
-  const mode = selectCaptureMode({ tabCaptureAvailable, nativeBuild: BUILD_VARIANT === 'native' });
+  const mode = selectCaptureMode({ tabCaptureAvailable, nativeBuild: true });
   if (!mode) throw new Error('This browser cannot capture Stremio audio for the selected stream.');
   let streamId = '';
   if (mode === 'tab') streamId = await chrome.tabCapture.getMediaStreamId({ targetTabId: activeTab.id });
@@ -357,9 +350,7 @@ async function initializeStremio() {
   selectedLanguages = new Set();
   languagesInitialized = false;
   $('title').textContent = stremioState.title || 'Stremio stream';
-  $('destination-status').textContent = BUILD_VARIANT === 'native'
-    ? 'Stremio plays the stream · this extension reads subtitles · Migaku handles lookup.'
-    : 'Stremio plays the stream · ASBPlayer manages cues and capture · Migaku handles lookup.';
+  $('destination-status').textContent = 'Stremio plays the stream · this extension reads subtitles · Migaku handles lookup.';
   $('picker').hidden = false;
   renderLanguages();
   renderTracks();
@@ -386,11 +377,9 @@ async function loadSelectedTracks({ requestAccess }) {
   try {
     const selectedIndexesNow = selectedIndexes();
     const selected = selectedIndexesNow.map((index) => subtitles[index]);
-    const fallbackNeedsCapture = BUILD_VARIANT === 'asbplayer' && asbCaptureMediaSupported === false;
-    const sourceCaptureRequired = BUILD_VARIANT === 'native'
-      && (typeof chrome.tabCapture?.getMediaStreamId !== 'function'
-        || typeof chrome.offscreen?.createDocument !== 'function');
-    const allowSilentTabFallback = BUILD_VARIANT === 'native' && Boolean(stremioState.mediaSourceOrigin);
+    const sourceCaptureRequired = typeof chrome.tabCapture?.getMediaStreamId !== 'function'
+      || typeof chrome.offscreen?.createDocument !== 'function';
+    const allowSilentTabFallback = Boolean(stremioState.mediaSourceOrigin);
     const origins = new Set(selected.map((track) => subtitleOriginPattern(track.url)));
     if (sourceCaptureRequired) {
       if (!stremioState.mediaSourceOrigin) {
@@ -401,12 +390,10 @@ async function loadSelectedTracks({ requestAccess }) {
     let permissionApi;
     if (requestAccess) {
       permissionApi = await requestSelectedAccess(
-        fallbackNeedsCapture ? ['tabCapture', 'offscreen'] : [], sourceCaptureRequired || allowSilentTabFallback,
+        [], sourceCaptureRequired || allowSilentTabFallback,
       );
-      if (BUILD_VARIANT === 'native' || fallbackNeedsCapture) {
-        const started = await startDirectTabCapture();
-        if (!started) throw new Error('Allow in-memory Stremio audio capture to include sentence media in Migaku.');
-      }
+      const started = await startDirectTabCapture();
+      if (!started) throw new Error('Allow in-memory Stremio audio capture to include sentence media in Migaku.');
     } else {
       const hasAccess = await chrome.permissions.contains({ origins: [...origins] });
       if (!hasAccess) {
@@ -418,17 +405,7 @@ async function loadSelectedTracks({ requestAccess }) {
     await rememberSelectedTracks();
     const tracks = await prepareSelectedTracks(permissionApi, selectedIndexesNow);
     if (!tracks[0]?.cues.length) throw new Error('The selected learning subtitle has no readable timed cues.');
-    let rows;
-    if (BUILD_VARIANT === 'asbplayer') {
-      const { loadSubtitlesIntoAsb } = await import('./asbplayer-api.js');
-      const result = await loadSubtitlesIntoAsb({
-        extensionId: $('asb-id').value,
-        files: tracks.map(({ name, base64 }) => ({ name, base64 })),
-      });
-      asbCaptureMediaSupported = result.captureMediaSupported === true;
-      if (!result.hasCues || !result.trackNumbers?.length) throw new Error('ASBPlayer did not return the selected subtitle cues.');
-      rows = pairSubtitleCues(result.cues, result.trackNumbers[0], result.trackNumbers[1]);
-    } else rows = pairParsedSubtitleTracks(tracks[0].cues, tracks[1]?.cues || []);
+    const rows = pairParsedSubtitleTracks(tracks[0].cues, tracks[1]?.cues || []);
     let panelResult;
     await evaluateInStremio(cleanupCuePanel);
     await evaluateInStremio(cleanupCuePanel, [], 'ISOLATED');
@@ -437,8 +414,6 @@ async function loadSelectedTracks({ requestAccess }) {
       autoOpen: true,
       mediaSourceUrl: stremioState.mediaSourceUrl || '',
       rows,
-      captureMode: BUILD_VARIANT,
-      captureMediaFallback: BUILD_VARIANT === 'asbplayer' && asbCaptureMediaSupported === false,
       targetLabel: shortTrackLabel(selected[0]),
       targetLanguageLabel: subtitleLanguageLabel(selected[0]),
       secondaryLabel: selected[1] ? shortTrackLabel(selected[1]) : '',
@@ -475,29 +450,9 @@ async function initialize() {
     [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true });
     const url = new URL(activeTab?.url);
     if (url.origin === 'https://web.stremio.com') {
-      if (BUILD_VARIANT === 'native') {
-        void startDirectTabCapture().catch(() => {
-          $('capture-status').textContent = 'Click Start learning to enable audio capture for this session.';
-        });
-      }
-      if (BUILD_VARIANT === 'asbplayer') {
-        try {
-          const { supportsAsbCaptureMedia } = await import('./asbplayer-api.js');
-          asbCaptureMediaSupported = await supportsAsbCaptureMedia({
-            extensionId: $('asb-id').value,
-            tabUrl: activeTab.url,
-          });
-          if (asbCaptureMediaSupported) {
-            setCaptureStatus('ASBPlayer returns cue audio and images for Migaku.');
-            $('destination-status').textContent = 'Stremio plays the stream · ASBPlayer handles cues and capture · Migaku handles lookup.';
-          } else {
-            setCaptureStatus('ASBPlayer supplies subtitles; this extension captures cue media in memory for Migaku.');
-            $('destination-status').textContent = 'Stremio plays the stream · ASBPlayer supplies cues · Migaku handles lookup.';
-            const started = await startDirectTabCapture();
-            if (!started) setCaptureStatus('ASBPlayer supplies subtitles; click Start learning to enable in-memory cue capture for Migaku.');
-          }
-        } catch { asbCaptureMediaSupported = null; }
-      }
+      void startDirectTabCapture().catch(() => {
+        $('capture-status').textContent = 'Click Start learning to enable audio capture for this session.';
+      });
       await chrome.scripting.executeScript({
         target: { tabId: activeTab.id },
         world: 'ISOLATED',
@@ -543,20 +498,5 @@ $('quick-restore').addEventListener('click', async () => {
     show(error.message || 'Could not restore the last subtitle session.', 'error');
   }
 });
-
-if (BUILD_VARIANT === 'asbplayer') {
-  $('asb-settings').hidden = false;
-  $('standalone-settings').hidden = true;
-  $('asb-capture-status').textContent = 'ASBPlayer captures each selected sentence.';
-  chrome.storage.local.get({ asbExtensionId: $('asb-id').value }).then(({ asbExtensionId }) => {
-    $('asb-id').value = asbExtensionId;
-  });
-  $('asb-id').addEventListener('change', () => {
-    const value = $('asb-id').value.trim();
-    if (/^[a-p]{32}$/.test(value)) void chrome.storage.local.set({ asbExtensionId: value });
-  });
-} else {
-  $('asb-settings').remove();
-}
 
 void initialize();
