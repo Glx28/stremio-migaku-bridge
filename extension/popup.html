@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width">
+  <title>Stremio Addon Bridge</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <main class="app-shell">
+    <header class="brand-row">
+      <span class="brand-mark" aria-hidden="true">S</span>
+      <div>
+        <p class="eyebrow">STREMIO + MIGAKU</p>
+        <p class="brand-caption">Subtitle learning</p>
+      </div>
+    </header>
+
+    <section class="session" aria-labelledby="title">
+      <div class="session-heading">
+        <div class="session-copy">
+          <h1 id="title">Choose a stream</h1>
+          <p id="status" role="status" aria-live="polite">Open a playing stream in Stremio Web.</p>
+        </div>
+        <span id="session-state" class="state-dot" aria-label="Waiting for a stream"></span>
+      </div>
+      <p id="destination-status" class="route">Subtitles and cue capture stay in this extension. Migaku handles word lookup and cards.</p>
+    </section>
+
+    <section id="picker" class="track-picker" aria-labelledby="subtitle-heading" hidden>
+      <div class="section-heading">
+        <div>
+          <p class="section-kicker">YOUR VIDEO</p>
+          <h2 id="subtitle-heading">Subtitles</h2>
+        </div>
+        <span id="track-count" class="count-pill" aria-live="polite"></span>
+      </div>
+
+      <div class="language-block">
+        <div class="field-heading">
+          <span>Available languages</span>
+          <span class="field-hint">☆ pins your preference</span>
+        </div>
+        <div id="language-options" class="languages" role="group" aria-label="Available subtitle languages"></div>
+      </div>
+
+      <div class="field">
+        <label for="target-track">Learning language</label>
+        <select id="target-track" autocomplete="off"></select>
+      </div>
+
+      <div class="field">
+        <label for="secondary-track">Second subtitles <span class="optional">Optional</span></label>
+        <select id="secondary-track" autocomplete="off"></select>
+      </div>
+
+      <button id="load" class="primary-action" type="button">Start learning</button>
+      <button id="quick-restore" class="secondary-action" type="button" hidden>Quick restore last session</button>
+      <p id="cues" class="cue-status" aria-live="polite"></p>
+    </section>
+
+    <details class="advanced">
+      <summary>Connection details</summary>
+      <div class="advanced-content">
+        <p id="media-format" class="technical-note" hidden></p>
+        <div id="standalone-settings">
+          <p id="capture-status" class="technical-note">Audio capture begins when you start a session. Video remains in Stremio.</p>
+          <p class="technical-note">Cue audio and a video frame stay in extension memory until handed to Migaku.</p>
+        </div>
+        <div id="asb-settings" hidden>
+          <label for="asb-id">ASBPlayer extension ID</label>
+          <input id="asb-id" value="hkledmpjpaehamkiehglnbelcpdflcab" spellcheck="false" autocomplete="off">
+          <p class="technical-note">Approve this bridge once in the ASBPlayer popup. Playback stays in Stremio.</p>
+          <p id="asb-capture-status" class="technical-note">ASBPlayer captures each selected sentence.</p>
+          <a class="asb-link" href="https://app.asbplayer.dev" target="_blank" rel="noreferrer">Open ASBPlayer ↗</a>
+        </div>
+      </div>
+    </details>
+
+    <footer class="attribution">Independent Stremio extension for Migaku learning.</footer>
+  </main>
+  <script type="module" src="popup.js"></script>
+</body>
+</html>
