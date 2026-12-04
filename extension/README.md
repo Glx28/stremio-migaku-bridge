@@ -1,4 +1,4 @@
-# Stremio Migaku Bridge 0.0.3 test build
+# Stremio Migaku Bridge 0.0.4
 
 Browser extension for Stremio Web subtitle browsing and Migaku sentence mining. This package contains the extension and its licensed media library only. It contains no browser profile, account credentials, personal media, test cards, logs, screenshots, Windows helper, or debugging connection.
 
@@ -8,7 +8,7 @@ Browser extension for Stremio Web subtitle browsing and Migaku sentence mining. 
 - Stremio Web with a playable stream and subtitles.
 - Migaku browser extension signed in and enabled.
 
-This is an owner test build, not the final v0.0.3 release. Desktop Chrome parsing, card persistence, Pixel 10 layout, Android Vivaldi, and Brave acceptance are still pending. v0.0.2 remains the public release. Browser APIs and stream codecs vary; audio capture requires a Chromium build that supports the listed APIs and a stream the browser can play.
+This is a timestamp-layout hotfix release. Card-media persistence and Pixel 10, Android Vivaldi, and Brave acceptance remain unverified. Browser APIs and stream codecs vary; audio capture requires a Chromium build that supports the listed APIs and a stream the browser can play.
 
 ## Install
 

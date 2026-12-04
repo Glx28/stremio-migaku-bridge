@@ -1,4 +1,4 @@
-# Stremio Migaku Bridge 0.0.3 test build
+# Stremio Migaku Bridge 0.0.4
 
 Chromium extension for mining Stremio Web subtitles with Migaku. The extension reads the selected subtitle tracks, renders parsed subtitle cues in the player, captures the chosen cue's audio and frame, and hands the sentence to Migaku's card workflow. Migaku remains responsible for multilingual parsing and known/unknown word status.
 
@@ -12,7 +12,7 @@ Android and other Chromium browsers have not been verified for this release.
 
 ## Install
 
-1. Download and extract `stremio-migaku-bridge-0.0.3.zip` from the v0.0.3 GitHub release.
+1. Download and extract `stremio-migaku-bridge-0.0.4.zip` from the v0.0.4 GitHub release.
 2. Open `chrome://extensions` (or the browser's equivalent extensions page) and enable Developer mode.
 3. Choose **Load unpacked** and select the extracted folder.
 4. Open a Stremio Web stream. Click the extension icon once when it shows the pointer overlay to enable recording for that tab.

@@ -525,14 +525,14 @@ export function mountCuePanel(config) {
     #stremio-migaku-cue-browser .smb-target .migaku-token.-mgk-recommended .migaku-surface{padding:0 .08em;border-radius:2px;color:#17112b!important;background:#fff!important;box-decoration-break:clone;-webkit-box-decoration-break:clone}
     #stremio-migaku-cue-browser .smb-secondary{display:block;margin-top:5px;color:#aaa1bf;font-size:var(--smb-secondary-font-size,16px);font-weight:450;line-height:1.3;overflow-wrap:anywhere}
     #stremio-migaku-cue-browser .smb-secondary[hidden]{display:none}
-    #stremio-migaku-cue-browser .smb-time{display:flex;flex:0 0 128px;width:128px;min-width:128px;max-width:128px;flex-direction:column;align-items:center;justify-self:center;gap:1px;color:#f1e9fb;font:750 28px/1.1 ui-monospace,SFMono-Regular,Consolas,monospace;font-variant-numeric:tabular-nums;white-space:nowrap;word-break:keep-all;overflow-wrap:normal}
-    #stremio-migaku-cue-browser .smb-time-jump{display:grid;place-items:center;flex:0 0 128px;width:128px;min-width:128px;max-width:128px;min-height:30px;padding:1px 3px;border:0;border-radius:5px;color:inherit;background:transparent;font:inherit;font-variant-numeric:tabular-nums;text-align:center;white-space:nowrap;word-break:keep-all;overflow-wrap:normal;cursor:pointer;pointer-events:auto!important;touch-action:manipulation}
+    #stremio-migaku-cue-browser .smb-time{display:flex;flex:0 0 auto;width:128px;min-width:128px;max-width:128px;flex-direction:column;align-items:center;justify-self:center;gap:1px;color:#f1e9fb;font:750 28px/1.1 ui-monospace,SFMono-Regular,Consolas,monospace;font-variant-numeric:tabular-nums;white-space:nowrap;word-break:keep-all;overflow-wrap:normal}
+    #stremio-migaku-cue-browser .smb-time-jump{display:grid;place-items:center;flex:0 0 auto;width:128px;min-width:128px;max-width:128px;min-height:30px;padding:1px 3px;border:0;border-radius:5px;color:inherit;background:transparent;font:inherit;font-variant-numeric:tabular-nums;text-align:center;white-space:nowrap;word-break:keep-all;overflow-wrap:normal;cursor:pointer;pointer-events:auto!important;touch-action:manipulation}
     #stremio-migaku-cue-browser .smb-time-jump:hover{text-decoration:underline;color:#fff}
     #stremio-migaku-cue-browser[data-layout-orientation="side"] .smb-row{grid-template-columns:minmax(0,1fr) 128px;grid-template-rows:auto;align-items:center;gap:2px 5px}
     #stremio-migaku-cue-browser[data-layout-orientation="side"] .smb-copy{grid-column:1;grid-row:1}
     #stremio-migaku-cue-browser[data-layout-orientation="side"] .smb-actions{grid-column:2;grid-row:1;justify-self:end}
     #stremio-migaku-cue-browser[data-layout-orientation="side"] .smb-time{flex-direction:column;align-items:center;justify-content:center;gap:0}
-    #stremio-migaku-cue-browser[data-layout-orientation="side"] .smb-time-jump{flex-basis:128px;width:128px;min-width:128px;max-width:128px;min-height:28px;padding:0 1px;font-size:inherit}
+    #stremio-migaku-cue-browser[data-layout-orientation="side"] .smb-time-jump{flex-basis:auto;width:128px;min-width:128px;max-width:128px;min-height:28px;padding:0 1px;font-size:inherit}
     #stremio-migaku-cue-browser[data-layout-orientation="side"][data-narrow-side="true"] .smb-row{grid-template-columns:minmax(0,1fr) 128px;grid-template-rows:auto auto}
     #stremio-migaku-cue-browser[data-layout-orientation="side"][data-narrow-side="true"] .smb-copy{grid-column:1/-1;grid-row:1}
     #stremio-migaku-cue-browser[data-layout-orientation="side"][data-narrow-side="true"] .smb-actions{grid-column:2;grid-row:2;justify-self:end}

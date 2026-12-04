@@ -401,12 +401,13 @@ test('labels subtitle sizing clearly, removes the text icon, and puts on-screen 
 test('groups large cue and timestamp controls in the right-side action stack', () => {
   const source = mountCuePanel.toString();
   assert.match(source, /\.smb-actions\{display:flex;grid-column:2;grid-row:1;flex-direction:column;align-items:center;justify-self:end;gap:2px;width:128px/);
-  assert.match(source, /\.smb-time\{display:flex;flex:0 0 128px;width:128px;min-width:128px;max-width:128px;flex-direction:column/);
-  assert.match(source, /\.smb-time-jump\{display:grid;place-items:center;flex:0 0 128px;width:128px;min-width:128px;max-width:128px/);
+  assert.match(source, /\.smb-time\{display:flex;flex:0 0 auto;width:128px;min-width:128px;max-width:128px;flex-direction:column/);
+  assert.match(source, /\.smb-time-jump\{display:grid;place-items:center;flex:0 0 auto;width:128px;min-width:128px;max-width:128px/);
   assert.match(source, /\.smb-time\{[^}]*font:750 28px\/1\.1/);
   assert.match(source, /\.smb-time-jump\{[^}]*white-space:nowrap;word-break:keep-all;overflow-wrap:normal/);
   assert.match(source, /data-layout-orientation="side"\] \.smb-actions\{grid-column:2;grid-row:1;justify-self:end/);
-  assert.match(source, /data-layout-orientation="side"\] \.smb-time-jump\{flex-basis:128px;width:128px;min-width:128px;max-width:128px/);
+  assert.match(source, /data-layout-orientation="side"\] \.smb-time-jump\{flex-basis:auto;width:128px;min-width:128px;max-width:128px/);
+  assert.doesNotMatch(source, /\.smb-time(?:-jump)?\{[^}]*flex(?:-basis)?:\s*0\s+0\s+128px/);
   assert.match(source, /data-narrow-side="true"\] \.smb-copy\{grid-column:1\/-1;grid-row:1/);
   assert.match(source, /data-narrow-side="true"\] \.smb-actions\{grid-column:2;grid-row:2;justify-self:end/);
   assert.ok(source.includes('actions.append(mine, time)'));
