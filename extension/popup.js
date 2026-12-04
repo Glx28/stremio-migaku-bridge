@@ -5,7 +5,7 @@ import {
   mediaSourceOriginPatterns, subtitleOriginPattern,
 } from './stremio-subtitles.js';
 import {
-  inferSubtitleLanguages, migakuLanguageCode, pinnedSubtitleIndices, subtitleLanguageKey, subtitleLanguageLabel,
+  inferSubtitleLanguages, migakuLanguageCode, normalizePinnedSubtitleLanguages, orderSubtitleTrackIndices, pinnedSubtitleIndices, subtitleLanguageKey, subtitleLanguageLabel,
 } from './subtitle-languages.js';
 import { applyTheme, TOKENS } from './theme.js';
 import { resolveTrackPreference, trackPreference } from './subtitle-track-preferences.js';
@@ -141,8 +141,12 @@ async function startDirectTabCapture() {
 }
 
 function filteredIndexes() {
-  return subtitles.map((track, index) => ({ track, index }))
-    .filter(({ track }) => selectedLanguages.has(subtitleLanguageKey(track)));
+  const visible = new Set(subtitles.map((track, index) => ({ track, index }))
+    .filter(({ track }) => selectedLanguages.has(subtitleLanguageKey(track)))
+    .map(({ index }) => index));
+  return orderSubtitleTrackIndices(subtitles, pinnedLanguages)
+    .filter((index) => visible.has(index))
+    .map((index) => ({ track: subtitles[index], index }));
 }
 
 function addOption(select, index, track) {
@@ -345,8 +349,11 @@ async function initializeStremio() {
   if (!subtitles.length) throw new Error('This Stremio stream has no readable subtitle tracks.');
   $('track-count').textContent = `${subtitles.length} track${subtitles.length === 1 ? '' : 's'}`;
   const storedPins = await chrome.storage.local.get({ pinnedSubtitleLanguages: [] });
-  pinnedLanguages = Array.isArray(storedPins.pinnedSubtitleLanguages)
-    ? storedPins.pinnedSubtitleLanguages.map(String) : [];
+  pinnedLanguages = normalizePinnedSubtitleLanguages(
+    subtitles,
+    Array.isArray(storedPins.pinnedSubtitleLanguages) ? storedPins.pinnedSubtitleLanguages : [],
+  );
+  await chrome.storage.local.set({ pinnedSubtitleLanguages: pinnedLanguages });
   selectedLanguages = new Set();
   languagesInitialized = false;
   $('title').textContent = stremioState.title || 'Stremio stream';
@@ -354,8 +361,7 @@ async function initializeStremio() {
   $('picker').hidden = false;
   renderLanguages();
   renderTracks();
-  if (pinnedLanguages.length) applyPinnedTracks();
-  else {
+  if (!pinnedLanguages.length) {
     const selectedIndex = subtitles.findIndex((track) => track.id === stremioState.selectedSubtitleId);
     if (selectedIndex >= 0) {
       $('target-track').value = String(selectedIndex);
@@ -363,6 +369,11 @@ async function initializeStremio() {
     }
   }
   const restore = await restoreSelectedTracks();
+  if (pinnedLanguages.length) {
+    // Favorites define selector priority; saved choices from before pinning must not undo it.
+    applyPinnedTracks();
+    await rememberSelectedTracks();
+  }
   show(restore.ambiguous
     ? 'Saved subtitle choice matches duplicate tracks. Choose the intended target and secondary tracks, then load once.'
     : `${subtitles.length} subtitle tracks available.`);

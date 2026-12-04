@@ -1,5 +1,82 @@
 const MIGAKU_MEMORY_URL = 'https://study.migaku.com/';
 
+export function newlyAddedMigakuCards(before, after) {
+  const counts = new Map();
+  for (const card of Array.isArray(before) ? before : []) {
+    counts.set(card.signature, (counts.get(card.signature) || 0) + 1);
+  }
+  const added = [];
+  for (const card of Array.isArray(after) ? after : []) {
+    const remaining = counts.get(card.signature) || 0;
+    if (remaining > 0) counts.set(card.signature, remaining - 1);
+    else added.push(card);
+  }
+  return added;
+}
+
+export function readMigakuCardSnapshot(targetWord, sentence, previousCards = null, waitMs = 0) {
+  const snapshot = () => {
+  const normalize = (text) => String(text || '').replace(/\s+/g, ' ').replace(/\s+([.,!?])/g, '$1').trim();
+  const expectedTarget = normalize(targetWord).toLocaleLowerCase();
+  const expectedSentence = normalize(sentence);
+  const mediaPath = (source) => {
+    if (!source) return '';
+    try {
+      const url = new URL(source, location.href);
+      return `${url.origin}${url.pathname}`;
+    } catch { return String(source).slice(0, 500); }
+  };
+  return [...document.querySelectorAll('.DyListItem')].flatMap((item) => {
+    const word = normalize(item.querySelector('.DyListItem__word')?.textContent);
+    const text = normalize(item.innerText);
+    if (word.toLocaleLowerCase() !== expectedTarget || !text.includes(expectedSentence)) return [];
+    const audioElements = [...item.querySelectorAll('audio')];
+    const imageElements = [...item.querySelectorAll('img')];
+    const audioSources = audioElements.map((audio) => mediaPath(audio.currentSrc || audio.src
+      || audio.querySelector('source[src]')?.src || audio.getAttribute('src')
+      || audio.querySelector('source[src]')?.getAttribute('src'))).filter(Boolean).sort();
+    const imageSources = imageElements.map((image) => mediaPath(image.currentSrc || image.src
+      || image.getAttribute('src'))).filter(Boolean).sort();
+    const cardId = item.dataset.cardId || item.dataset.id || item.querySelector('[data-card-id]')?.dataset.cardId || '';
+    const signature = cardId || JSON.stringify({
+      target: expectedTarget,
+      sentence: expectedSentence,
+      audioSources,
+      imageSources,
+      audioCount: audioElements.length,
+      imageCount: imageElements.length,
+    });
+    const audioVerified = audioElements.some((audio) => {
+      const source = audio.currentSrc || audio.src || audio.querySelector('source[src]')?.src
+        || audio.getAttribute('src') || audio.querySelector('source[src]')?.getAttribute('src') || '';
+      return Boolean(source && audio.readyState >= 2);
+    });
+    const imageVerified = imageElements.some((image) =>
+      Boolean(image.currentSrc || image.src || image.getAttribute('src'))
+      && image.complete && image.naturalWidth > 0);
+    return [{ signature, audioVerified, imageVerified }];
+  });
+  };
+  if (!Array.isArray(previousCards)) return snapshot();
+  return new Promise((resolve) => {
+    const counts = new Map();
+    for (const card of previousCards) counts.set(card.signature, (counts.get(card.signature) || 0) + 1);
+    const deadline = Date.now() + Math.max(0, waitMs);
+    const inspect = () => {
+      const remaining = new Map(counts);
+      const added = [];
+      for (const card of snapshot()) {
+        const count = remaining.get(card.signature) || 0;
+        if (count > 0) remaining.set(card.signature, count - 1);
+        else added.push(card);
+      }
+      if (added.some((card) => card.audioVerified && card.imageVerified) || Date.now() >= deadline) resolve(added);
+      else setTimeout(inspect, 250);
+    };
+    inspect();
+  });
+}
+
 export async function pageCreateCard(card) {
   if (location.origin !== 'https://study.migaku.com') {
     throw new Error('Migaku Memory did not open on its official site.');
@@ -48,11 +125,11 @@ export async function pageCreateCard(card) {
     const inspect = () => {
       for (const line of (document.body?.innerText || '').split('\n').map((item) => item.trim()).filter(Boolean)) {
         if (before.has(line)) continue;
-        if (successPattern.test(line)) return finish({ saveConfirmed: true, confirmationText: line.slice(0, 240) });
-        if (failurePattern.test(line)) return finish({ saveConfirmed: false, confirmationText: line.slice(0, 240) });
+        if (successPattern.test(line)) return finish({ submissionAcknowledged: true, confirmationText: line.slice(0, 240) });
+        if (failurePattern.test(line)) return finish({ submissionAcknowledged: false, confirmationText: line.slice(0, 240) });
       }
     };
-    const timeout = setTimeout(() => finish({ saveConfirmed: false, confirmationText: '' }), 45_000);
+    const timeout = setTimeout(() => finish({ submissionAcknowledged: false, confirmationText: '' }), 45_000);
     observer = new MutationObserver(inspect);
     observer.observe(document.body, { subtree: true, childList: true, characterData: true });
   });
@@ -126,37 +203,28 @@ async function waitForMigakuMemoryApp(scripting, tabId) {
   throw new Error('Migaku Memory opened, but its card workflow did not finish initializing.');
 }
 
-async function verifyPersistedCard(tabs, scripting, tabId, card) {
+async function verifyPersistedCard(tabs, scripting, tabId, card, beforeCards) {
   try {
     await tabs.reload(tabId);
     await waitForTabLoad(tabs, tabId);
     const results = await scripting.executeScript({
       target: { tabId },
       world: 'MAIN',
-      func: (targetWord, sentence) => new Promise((resolve) => {
-        const normalize = (text) => String(text || '').replace(/\s+/g, ' ').replace(/\s+([.,!?])/g, '$1').trim();
-        const expectedTarget = normalize(targetWord).toLocaleLowerCase();
-        const expectedSentence = normalize(sentence);
-        const deadline = Date.now() + 15_000;
-        const inspect = () => {
-          const item = [...document.querySelectorAll('.DyListItem')].find((candidate) => {
-            const word = normalize(candidate.querySelector('.DyListItem__word')?.textContent);
-            const text = normalize(candidate.innerText);
-            return word.toLocaleLowerCase() === expectedTarget && text.includes(expectedSentence);
-          });
-          if (item) {
-            resolve({ exists: true, targetWord, sentence: expectedSentence });
-          } else if (Date.now() >= deadline) {
-            resolve({ exists: false });
-          } else {
-            setTimeout(inspect, 250);
-          }
-        };
-        inspect();
-      }),
-      args: [card.targetWord, card.sentence],
+      func: readMigakuCardSnapshot,
+      args: [card.targetWord, card.sentence, beforeCards, 15_000],
     });
-    return results?.[0]?.result || { exists: false };
+    const addedCards = newlyAddedMigakuCards(beforeCards, results?.[0]?.result);
+    const audioVerified = addedCards.some((item) => item.audioVerified);
+    const imageVerified = addedCards.some((item) => item.imageVerified);
+    const mediaVerified = addedCards.some((item) => item.audioVerified && item.imageVerified);
+    return {
+      exists: addedCards.length > 0,
+      targetWord: card.targetWord,
+      sentence: card.sentence,
+      audioVerified,
+      imageVerified,
+      mediaVerified,
+    };
   } catch {
     return { exists: false };
   }
@@ -186,6 +254,20 @@ export async function createMigakuCard(card, browser = chrome) {
   await waitForTabLoad(tabs, tab.id);
   await waitForMigakuMemoryApp(scripting, tab.id);
 
+  let beforeCards;
+  try {
+    const results = await scripting.executeScript({
+      target: { tabId: tab.id },
+      world: 'MAIN',
+      func: readMigakuCardSnapshot,
+      args: [card.targetWord, card.sentence],
+    });
+    beforeCards = results?.[0]?.result;
+    if (!Array.isArray(beforeCards)) throw new Error('Migaku Memory returned no card snapshot.');
+  } catch (error) {
+    throw new Error(`Could not establish the pre-submit Migaku card state: ${error?.message || error}`);
+  }
+
   let results;
   try {
     results = await scripting.executeScript({
@@ -199,18 +281,24 @@ export async function createMigakuCard(card, browser = chrome) {
   }
   const result = results?.[0]?.result;
   if (!result?.dispatched) throw new Error('Migaku Memory did not accept the sentence card handoff.');
-  if (!result.saveConfirmed) {
-    const persisted = await verifyPersistedCard(tabs, scripting, tab.id, card);
-    if (persisted.exists) {
-      return {
-        ...result,
-        saveConfirmed: true,
-        confirmationText: 'Card found in Migaku Memory after reload.',
-        persistenceVerified: true,
-        status: 'card-save-confirmed',
-        tabId: tab.id,
-      };
-    }
-  }
-  return { ...result, status: result.saveConfirmed ? 'card-save-confirmed' : 'save-confirmation-not-observed', tabId: tab.id };
+  const persisted = await verifyPersistedCard(tabs, scripting, tab.id, card, beforeCards);
+  const saveConfirmed = persisted.exists === true;
+  return {
+    ...result,
+    saveConfirmed,
+    persistenceVerified: saveConfirmed,
+    mediaPersistenceVerified: persisted.mediaVerified === true,
+    audioPersistenceVerified: persisted.audioVerified === true,
+    imagePersistenceVerified: persisted.imageVerified === true,
+    confirmationText: saveConfirmed
+      ? persisted.mediaVerified
+        ? 'Card and media verified in Migaku Memory after reload.'
+        : 'Card found in Migaku Memory after reload; media attachments were not verified.'
+      : result.confirmationText || 'Migaku submission was not found in Memory after reload.',
+    status: persisted.mediaVerified
+      ? 'card-and-media-persisted'
+      : saveConfirmed ? 'card-persisted-media-unverified'
+        : result.submissionAcknowledged ? 'submission-acknowledged-not-persisted' : 'submission-not-confirmed',
+    tabId: tab.id,
+  };
 }

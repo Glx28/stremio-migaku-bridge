@@ -5,16 +5,16 @@ import {
   cueTimestampTarget,
   formatCueTimestamp,
   hasCapturePlaybackFinished,
-  isMigakuRecommendedSentence,
+  hasNativeMigakuParse,
   migakuTokenSurfaceText,
-  migakuRecommendedFrequencyLimit,
   mountCuePanel,
   normalizeSubtitleWhitespace,
   pairSubtitleCues,
+  prepareNativeMigakuCueNode,
   prepareMigakuSentenceNode,
   resolveMigakuTargetToken,
   shouldSeekBeforeCueCapture,
-  summarizeMigakuTokens,
+  summarizeMigakuDomTokens,
 } from '../extension/cue-panel.js';
 
 test('source-based capture extracts a cue without seeking or disrupting player playback', () => {
@@ -72,62 +72,71 @@ test('uses Migaku-known status for automatic targets and an explicitly clicked M
   assert.equal(resolveMigakuTargetToken([], null), null);
 });
 
-test('summarizes Migaku token statuses without tokenizing or inferring word state', () => {
-  const tokens = [
-    { tokenData: { surface: '我', terms: [{ term: '我' }] }, wordInfo: { knownStatus: 'KNOWN' } },
-    { tokenData: { surface: '猫', terms: [{ term: '猫' }] }, wordInfo: { knownStatus: 'UNKNOWN', tracked: true } },
-    { tokenData: { surface: '猫', terms: [{ term: '猫' }] }, wordInfo: { knownStatus: 'UNKNOWN' } },
-    { tokenData: { surface: '学习', terms: [{ term: '学习' }] }, wordInfo: { knownStatus: 'LEARNING' } },
-    { tokenData: { surface: '!', terms: [] }, wordInfo: {} },
-  ];
-  assert.deepEqual(summarizeMigakuTokens(tokens), {
-    unknownTerms: ['猫'], unknownCount: 1, tokenCount: 4, firstUnknownFrequency: null,
+test('summarizes only Migaku rendered word attributes for local filters', () => {
+  const token = (surface, status, extra = {}) => ({
+    dataset: { mgkTerm: surface, mgkKnownStatus: status, ...extra },
+    classList: { contains: (name) => (name === '-mgk-has-card' && extra.hasCard === 'true')
+      || (name === '-mgk-tracked' && extra.tracked === 'true') },
+    textContent: surface,
+    querySelector: () => null,
+  });
+  assert.deepEqual(summarizeMigakuDomTokens([
+    token('我', 'KNOWN'),
+    token('猫', 'UNKNOWN', { mgkFreq: '900', tracked: 'true' }),
+    token('猫', 'UNKNOWN'),
+    token('学习', 'LEARNING'),
+  ]), {
+    unknownTerms: ['猫'], unknownCount: 1, tokenCount: 4, firstUnknownFrequency: 900,
     firstUnknownHasCard: false, tracked: true, learning: true, allKnown: false, knownTokens: 4,
   });
-  assert.equal(summarizeMigakuTokens([
-    { tokenData: { surface: '知道', terms: [{ term: '知道' }] }, wordInfo: { knownStatus: 'KNOWN' } },
-  ]).allKnown, true);
-  assert.equal(summarizeMigakuTokens([
-    { tokenData: { surface: '学习', terms: [{ term: '学习' }] }, wordInfo: { knownStatus: 'LEARNING' } },
-  ]).allKnown, true);
 });
 
-test('matches Migaku recommended-sentence frequency and length thresholds', () => {
-  assert.equal(migakuRecommendedFrequencyLimit(0), 1000);
-  assert.equal(migakuRecommendedFrequencyLimit(750), 2750);
-  assert.equal(migakuRecommendedFrequencyLimit(1500), 5100);
-  assert.equal(migakuRecommendedFrequencyLimit(5000), 11666);
-  assert.equal(migakuRecommendedFrequencyLimit(19999), 29999);
-  assert.equal(migakuRecommendedFrequencyLimit(20000), Infinity);
-  assert.equal(migakuRecommendedFrequencyLimit(NaN), null);
-  const stats = { unknownCount: 1, tokenCount: 8, firstUnknownFrequency: 2000, firstUnknownHasCard: false };
-  assert.equal(isMigakuRecommendedSentence('An appropriate subtitle sentence.', stats, 753), true);
-  assert.equal(isMigakuRecommendedSentence('An appropriate subtitle sentence.', { ...stats, firstUnknownFrequency: 3000 }, 753), false);
-  assert.equal(isMigakuRecommendedSentence('♪♫♬', stats, 753), false);
-  assert.equal(isMigakuRecommendedSentence('An appropriate subtitle sentence.', { ...stats, firstUnknownHasCard: true }, 753), false);
-  assert.equal(isMigakuRecommendedSentence('Short', { ...stats, tokenCount: 4 }, 753), false);
+test('counts nested Migaku conversion wrappers once and prefers Migaku dictionary forms', () => {
+  const inner = {
+    dataset: { mgkTerm: '老爺子', mgkKnownStatus: 'UNKNOWN', mgkFreq: '2109' },
+    classList: { contains: (name) => name === '-mgk-has-card' },
+    textContent: '老爺子',
+    parentElement: { closest: (selector) => selector === '.migaku-token' ? {} : null },
+    querySelector: () => null,
+  };
+  const outer = {
+    dataset: { mgkTerm: '老爷子 老爺子', mgkDictForm: '老爷子', mgkKnownStatus: 'UNKNOWN' },
+    classList: { contains: () => false },
+    textContent: '老爷子老爺子',
+    parentElement: null,
+    querySelectorAll: (selector) => selector === '.migaku-token' ? [inner] : [],
+    querySelector: () => null,
+  };
+  assert.deepEqual(summarizeMigakuDomTokens([outer, inner]), {
+    unknownTerms: ['老爷子'], unknownCount: 1, tokenCount: 1, firstUnknownFrequency: 2109,
+    firstUnknownHasCard: true, tracked: false, learning: false, allKnown: false, knownTokens: 1,
+  });
 });
 
-test('exposes lazy Migaku-status filters and local subtitle bookmark/selection controls', () => {
+test('exposes lazy Migaku-native status filters and local subtitle bookmark/selection controls', () => {
   const source = mountCuePanel.toString();
   for (const label of [
     'Show all', 'Recommended sentences', '1 Unknown word', 'Unique 1 Unknown', '1+ Unknown words',
     '2+ Unknown words', 'Tracked', 'Learning', 'All Known', 'Bookmarked',
     'Selected subtitles', 'Select filtered', 'Clear', 'Mine selected',
   ]) assert.ok(source.includes(label), `Missing subtitle-browser feature: ${label}`);
-  assert.match(source, /Promise\.all\(elements\.map\(\(item\) => ensureMigakuTokens\(item\)/);
+  assert.match(source, /const parseCueFilterInChunks = async \(value, generation\) =>/);
+  assert.match(source, /const chunkSize = 32/);
+  assert.match(source, /Promise\.all\(elements\.slice\(offset, end\)/);
+  assert.doesNotMatch(source, /Promise\.all\(elements\.map\(\(item\) => ensureMigakuTokens\(item\)/);
+  assert.match(source, /Asking Migaku to parse subtitle cues… \$\{end\.toLocaleString\(\)\}/);
+  assert.match(source, /filterParseGeneration \+= 1;\s+filterSelect\.disabled = false;\s+panel\.hidden = true/);
   assert.match(source, /chrome\.storage\.local\.set\(\{ \[bookmarkStorageKey\]: \[\.\.\.bookmarkedCueIds\] \}\)/);
   assert.match(source, /await item\.mineSentence\(null, true\)/);
   assert.match(source, /settleCueCapture\(\{ ok: status\.dataset\.tone === 'success'/);
   assert.doesNotMatch(source, /const visibleCount = filteredCueItems\(\)\.length/);
-  assert.match(source, /info\.knownStatus/);
-  assert.match(source, /WordListMgr_getKnownNumber/);
-  assert.match(source, /const summarizeMigakuTokens = \(tokens\) =>/);
-  assert.match(source, /const isMigakuRecommendedSentence = \(text, stats, knownWordCount\) =>/);
-  assert.match(source, /request\.reject\(new Error\('Migaku returned no word tokens for this subtitle cue\.'\)\)/);
-  assert.match(source, /const emptyRetries = \[\]/);
-  assert.match(source, /parseQueue\.unshift\(\.\.\.emptyRetries\)/);
-  assert.match(source, /request\.retryCount < parseRetryLimit/);
+  assert.match(source, /const summarizeNativeMigakuTokens = \(tokens\) =>/);
+  assert.match(source, /hasNativeMigakuParse\(target\)/);
+  assert.match(source, /parseConcurrency = 1/);
+  assert.match(source, /parseBatchSize = 4/);
+  assert.match(source, /activeRequests\.map\(awaitNativeMigakuParse\)/);
+  assert.doesNotMatch(source, /migakuRelayRequest|renderMigakuTokenResults|EnhancedTokenProcessor_getEnhancedTokenMany/);
+  assert.doesNotMatch(source, /function tokenize|Intl\.Segmenter|segmenter\.segment/);
   assert.match(source, /parseFailures\.set\(target, message\)/);
   assert.doesNotMatch(source, /option\.disabled = true/);
   assert.doesNotMatch(source, /function tokenize|Intl\.Segmenter|segmenter\.segment/);
@@ -154,7 +163,46 @@ test('provides Migaku a raw multilingual sentence node without local tokenizatio
   assert.equal(node.textContent, "J'étais un enfant surdoué.");
 });
 
-test('serializes Migaku API parsing for visible cue rows and reuses one active on-screen subtitle node', () => {
+test('cue parser reset restores raw text and removes stale Migaku token state', () => {
+  const values = new Set(['smb-target', 'notranslate', 'migaku-sentence', '-mgk-processed', '-mgk-parsed-group']);
+  const attributes = new Map([['data-mgk-ready', 'true'], ['data-smb-migaku-parse-state', 'error']]);
+  const classList = {
+    [Symbol.iterator]: () => values[Symbol.iterator](),
+    add: (...names) => names.forEach((name) => values.add(name)),
+    remove: (...names) => names.forEach((name) => values.delete(name)),
+    contains: (name) => values.has(name),
+  };
+  const element = {
+    classList,
+    get attributes() { return [...attributes].map(([name, value]) => ({ name, value })); },
+    removeAttribute: (name) => attributes.delete(name),
+    lang: 'zh',
+    textContent: 'stale ruby markup',
+  };
+
+  prepareNativeMigakuCueNode(element, '老爷子\n原本', 'zh');
+
+  assert.equal(element.textContent, '老爷子 原本');
+  assert.equal(element.lang, 'zh');
+  assert.equal(classList.contains('-mgk-processed'), false);
+  assert.equal(classList.contains('migaku-sentence'), true);
+  assert.equal(classList.contains('migaku-sentence-group'), true);
+  assert.equal(attributes.has('data-mgk-ready'), false);
+  assert.equal(attributes.get('data-smb-migaku-parse-state'), 'error');
+});
+
+test('native parse readiness requires Migaku parsed marker and word-status tokens', () => {
+  const statusToken = { hasAttribute: (name) => name === 'data-mgk-known-status' };
+  const makeNode = (parsed, tokens) => ({
+    classList: { contains: (name) => parsed && name === '-mgk-parsed-sentence' },
+    querySelectorAll: () => tokens,
+  });
+  assert.equal(hasNativeMigakuParse(makeNode(true, [statusToken])), true);
+  assert.equal(hasNativeMigakuParse(makeNode(false, [statusToken])), false);
+  assert.equal(hasNativeMigakuParse(makeNode(true, [{ hasAttribute: () => false }])), false);
+});
+
+test('uses Migaku native sentence parsing for visible cue rows and reuses one active on-screen subtitle node', () => {
   const source = mountCuePanel.toString();
   assert.match(source, /const prepareMigakuSentenceNode =/);
   assert.match(source, /uiHost\.append\(panel\)/);
@@ -168,15 +216,15 @@ test('serializes Migaku API parsing for visible cue rows and reuses one active o
   assert.match(source, /Retry Migaku parse/);
   assert.match(source, /status\.dataset\.tone === 'error'/);
   assert.match(source, /retryMigakuParsing = \(\) =>/);
-  assert.match(source, /EnhancedTokenProcessor_getEnhancedTokenMany/);
-  assert.match(source, /MigakuBridgeRelay--Send/);
+  assert.match(source, /const awaitNativeMigakuParse =/);
+  assert.match(source, /prepareNativeMigakuCueNode\(target, sentence, language\)/);
+  assert.match(source, /new MutationObserver\(check\)/);
   assert.doesNotMatch(source, /parserLanguageMismatch|selected Stremio track/);
-  assert.match(source, /const parseBatchSize = 8/);
-  assert.match(source, /const parseRetryLimit = 2/);
-  assert.match(source, /const parseBatchDelayMs = 40/);
-  assert.match(source, /request\.retryCount < parseRetryLimit/);
+  assert.match(source, /const parseConcurrency = 1/);
+  assert.match(source, /const parseBatchSize = 4/);
   assert.match(source, /Migaku did not parse \$\{count\} subtitle cue/);
   assert.match(source, /target\.dataset\.smbMigakuParseState = 'ready'/);
+  assert.doesNotMatch(source, /MigakuBridgeRelay--Send|EnhancedTokenProcessor_getEnhancedTokenMany|renderMigakuTokenResults|createElement\('ruby'\)|data-mgk-mandarin-tone/);
   assert.match(source, /new IntersectionObserver/);
   assert.match(source, /const parseLookAheadPx = Math\.round\(Math\.min\(480, Math\.max\(120,/);
   assert.match(source, /rootMargin: `\$\{parseLookAheadPx\}px 0px`/);
@@ -198,35 +246,89 @@ test('serializes Migaku API parsing for visible cue rows and reuses one active o
   assert.match(source, /if \(config\.autoOpen\)/);
 });
 
-test('renders Migaku token surfaces without synthetic readings and keeps Return to current in visible toolbar only', () => {
+test('recommended filter uses Migaku sentence markers and lazily parses cues through the native renderer', () => {
   const source = mountCuePanel.toString();
-  assert.match(source, /token\.dataset\.mgkTermReading = readings\.join\(','\)/);
-  assert.doesNotMatch(source, /token\.dataset\.mgkSurfaceReading/);
-  assert.doesNotMatch(source, /createElement\('ruby'\)|createElement\('rt'\)/);
-  assert.match(source, /\.smb-target \.migaku-reading.*display:none!important/);
-  assert.match(source, /\.smb-overlay-target \.migaku-reading/);
-  assert.match(source, /surfaceNode\.textContent = surface/);
+  const recommendationHelper = source.indexOf('const hasMigakuRecommendedSentence =');
+  const filterClosure = source.indexOf('filteredCueItems = () => {');
+  assert.ok(recommendationHelper >= 0 && recommendationHelper < filterClosure,
+    'the recommendation helper must be in scope for the cue filter closure');
+  assert.equal(source.split('const hasMigakuRecommendedSentence =').length - 1, 1);
+  assert.match(source, /const recommended = hasMigakuRecommendedSentence\(item\.target\)/);
+  assert.doesNotMatch(source, /const recommended = parsed && hasMigakuRecommendedSentence/);
+  assert.match(source, /const generation = \+\+filterParseGeneration;\s+filterSelect\.disabled = false;/);
+  assert.match(source, /if \(value === 'recommended'\) \{\s*status\.textContent = 'Asking Migaku to identify recommended sentences…'/);
+  assert.match(source, /if \(statusFilter\.has\(value\)\) \{[\s\S]*?parseCueFilterInChunks\(value, generation\)/);
+  assert.doesNotMatch(source, /filterSelect\.disabled = true/);
+  assert.match(source, /migakuMarkerObserver\?\.observe\(list,[\s\S]*?attributeFilter: \['class'\]/);
+  assert.match(source, /const recommended = hasMigakuRecommendedSentence\(item\.target\)/);
+  assert.match(source, /target\.classList\.contains\('-mgk-recommended-sentence'\)/);
+  assert.match(source, /token\.classList\.contains\('-mgk-recommended'\)/);
+  assert.match(source, /const complete = await parseCueFilterInChunks\(value, generation\)/);
+  assert.match(source, /filterSelect\.disabled = false;\s*filteredCueItems\(\);\s*refreshCueList\(\);/);
+  assert.match(source, /const hasMigakuRecommendedSentence = \(target\) =>/);
+  assert.match(source, /migakuMarkerObserver\?\.observe\(list/);
+});
+
+test('Migaku recommendation markers remain authoritative without a bridge-side frequency rule', () => {
+  const source = mountCuePanel.toString();
+  assert.match(source, /const hasMigakuRecommendedSentence = \(target\) => target\.classList\.contains\('-mgk-recommended-sentence'\)/);
+  assert.match(source, /case 'recommended': matches = recommended/);
+  assert.doesNotMatch(source, /frequencyCutoff|eligibleTokens\.length < 5|mgkFreq.*<|migakuRecommendedFrequency/);
+});
+
+test('waits for Migaku native parsing and does not synthesize token markup', () => {
+  const source = mountCuePanel.toString();
+  assert.match(source, /const awaitNativeMigakuParse =/);
+  assert.match(source, /prepareNativeMigakuCueNode\(target, sentence, language\)/);
+  assert.match(source, /new MutationObserver\(check\)/);
+  assert.match(source, /summarizeMigakuDomTokens\(tokens\)/);
+  assert.match(source, /const parseBatchSize = 4/);
+  assert.match(source, /parseQueue\[0\]\.language === first\.language/);
+  assert.match(source, /hasNativeMigakuParse\(target\)/);
+  assert.doesNotMatch(source, /\.smb-target \.migaku-reading.*display:none!important/);
+  assert.match(source, /migaku-token\.\-mgk-recommended \.migaku-surface/);
+  assert.doesNotMatch(source, /migakuRelayRequest|EnhancedTokenProcessor_getEnhancedTokenMany|renderMigakuTokenResults|createElement\('ruby'\)|createElement\('rt'\)|setTokenData\(/);
+});
+
+test('keeps Return to current in visible toolbar only', () => {
+  const source = mountCuePanel.toString();
   assert.match(source, /toolbar\.append\(returnButton\)/);
   assert.match(source, /returnButton\.hidden = toolbar\.dataset\.visible !== 'true' \|\| followPlayback \|\| !active/);
   assert.match(source, /#stremio-migaku-player-toolbar \.smb-return\[hidden\]\{display:none\}/);
   assert.doesNotMatch(source, /smb-follow/);
 });
 
+test('toolbar close clears the floating header restore control and reopens with the header visible', () => {
+  const source = mountCuePanel.toString();
+  assert.match(source, /transcriptButton\.addEventListener\('click', \(\) => \{[\s\S]*?panel\.hidden = !panel\.hidden;[\s\S]*?header\.hidden = false;[\s\S]*?edgeRestore\.hidden = true;[\s\S]*?settingsMenu\.hidden = true;/);
+});
+
 test('mobile panel uses letterbox area and viewport-relative subtitle sizes', () => {
   const source = mountCuePanel.toString();
   assert.match(source, /const letterboxSpaceBelow = Math\.max\(0, viewportHeight - renderedVideoHeight\)/);
   assert.match(source, /letterboxSpaceBelow - Math\.max\(48, viewportHeight \* 0\.06\)/);
-  assert.match(source, /bounds\.width \* 0\.085/);
+  assert.match(source, /subtitleAreaWidth \* 0\.1/);
   assert.match(source, /const responsiveFontSize = preferredFontSize/);
   assert.doesNotMatch(source, /Math\.max\(20, Math\.min\(32, bounds\.width \* 0\.085\)\)/);
   assert.match(source, /--smb-secondary-font-size/);
-  assert.match(source, /\.smb-target \.migaku-token,#stremio-migaku-cue-browser \.smb-target \.migaku-token \*\{font-size:inherit!important;line-height:inherit!important\}/);
+  assert.doesNotMatch(source, /\.smb-target \.migaku-token,#stremio-migaku-cue-browser \.smb-target \.migaku-token \*\{font-size:inherit!important;line-height:inherit!important\}/);
   assert.match(source, /fontDown\.addEventListener\('click', \(\) => changeSubtitleFontSize\(-2\)\)/);
   assert.match(source, /fontUp\.addEventListener\('click', \(\) => changeSubtitleFontSize\(2\)\)/);
   assert.match(source, /fontValue\.textContent = subtitleFontSize \+ 'px'/);
+  assert.match(source, /Math\.min\(120, \(subtitleFontSize \|\| measured \|\| 36\) \+ amount\)/);
+  assert.match(source, /makeSetting\('Subtitle browser size', fontControls\)/);
+  assert.match(source, /makeSetting\('On-screen subtitle size', overlayFontControls\)/);
+  assert.match(source, /target\.style\.setProperty\('font-size', `\$\{fontSize\}px`, 'important'\)/);
+  assert.match(source, /const configured = Number\.parseFloat\(getComputedStyle\(panel\)\.getPropertyValue\('--smb-target-font-size'\)\)/);
+  assert.match(source, /Number\.isFinite\(configured\) && configured > 0 \? configured : measured/);
+  assert.match(source, /element\.style\.setProperty\('font-size', 'inherit', 'important'\)/);
+  assert.match(source, /reading\.style\.setProperty\('font-size', '\.55em', 'important'\)/);
+  assert.match(source, /syncBrowserCueFontSizes\(responsiveFontSize\)/);
+  assert.ok(source.indexOf('const syncBrowserCueFontSizes =') < source.indexOf('if (elements.length)'),
+    'layout and size controls need the font sync helper outside the parser-only block');
+  assert.match(source, /overlayFontUp\.addEventListener\('click', \(\) => changeOverlaySubtitleFontSize\(2\)\)/);
+  assert.match(source, /overlayFontAuto\.addEventListener\('click', resetOverlaySubtitleFontSize\)/);
   assert.match(source, /cueListRefreshFrame = window\.requestAnimationFrame/);
-  assert.match(source, /const refreshRecommendedWord = \(item\) =>/);
-  assert.match(source, /if \(item\) refreshRecommendedWord\(item\)/);
   assert.match(source, /const originalControlsLayout = layoutBaseline\.get\(controlBarLayer\)/);
   assert.match(source, /for \(const property of \['top', 'bottom'\]\)/);
 });
@@ -239,7 +341,7 @@ test('uses long press selection, bulk bookmarks, wide cue rows, and recommended-
   assert.match(source, /toolbarButton\('bookmark', 'Bookmark selected subtitles'/);
   assert.match(source, /for \(const item of selectedItems\) bookmarkedCueIds\.add\(item\.id\)/);
   assert.match(source, /grid-template-columns:minmax\(0,1fr\) 44px 62px/);
-  assert.match(source, /data-smb-recommended-word=true/);
+  assert.match(source, /-mgk-recommended/);
   assert.doesNotMatch(source, /className = 'smb-cue-select'|className = 'smb-bookmark'/);
 });
 
@@ -247,8 +349,86 @@ test('clamps settings menu inside the mobile visual viewport and shows tap feedb
   const source = mountCuePanel.toString();
   assert.match(source, /const viewport = window\.visualViewport/);
   assert.match(source, /viewportLeft \+ viewportWidth - menuWidth - 8/);
-  assert.match(source, /viewportTop \+ viewportHeight - menuHeight - 8/);
+  assert.match(source, /const safeBottom = viewportTop \+ viewportHeight - 8/);
+  assert.match(source, /toolbarRect\.bottom \+ 8/);
+  assert.match(source, /toolbarRect\.top - maxHeight - 8/);
+  assert.match(source, /settingsMenu\.hidden = false;[\s\S]*?positionSettingsMenu\(\)/);
+  assert.match(source, /settingsMenu\.style\.maxHeight =/);
   assert.match(source, /#stremio-migaku-player-settings button:active\{transform:scale\(/);
+});
+
+test('fits Pixel 10 and narrow phone layouts in portrait and landscape', () => {
+  const pixelPortrait = chooseSubtitleBrowserLayout({
+    width: 412, height: 915, videoWidth: 1920, videoHeight: 1080,
+  });
+  assert.equal(pixelPortrait.orientation, 'bottom');
+  assert.ok(pixelPortrait.bottomHeight > 0.65 * 915);
+  assert.ok(pixelPortrait.bottomHeight <= 0.82 * 915);
+
+  const narrowPortrait = chooseSubtitleBrowserLayout({
+    width: 360, height: 780, videoWidth: 1920, videoHeight: 1080,
+  });
+  assert.equal(narrowPortrait.orientation, 'bottom');
+  assert.ok(narrowPortrait.bottomHeight <= 0.82 * 780);
+
+  const pixelLandscape = chooseSubtitleBrowserLayout({
+    width: 915, height: 412, videoWidth: 1920, videoHeight: 1080,
+  });
+  assert.equal(pixelLandscape.orientation, 'side');
+  assert.ok(pixelLandscape.sideWidth < 915);
+
+  const shortLandscape = chooseSubtitleBrowserLayout({
+    width: 915, height: 360, videoWidth: 1920, videoHeight: 1080,
+  });
+  assert.equal(shortLandscape.orientation, 'side');
+  assert.ok(shortLandscape.sideWidth < 915);
+});
+
+test('keeps forced-side cue text readable beside phone controls', () => {
+  const portrait = chooseSubtitleBrowserLayout({
+    width: 412, height: 915, videoWidth: 1920, videoHeight: 1080,
+    orientationMode: 'horizontal',
+  });
+  assert.equal(portrait.orientation, 'side');
+
+  // Current cue rows reserve 48px for Mine, 62px for timestamps, 6px for
+  // column gaps, and 20px for panel padding. Keep a useful text column after
+  // those controls even when the user forces a side layout on a phone.
+  const fixedRowWidth = 48 + 62 + 6 + 20;
+  const textColumnWidth = portrait.sideWidth - fixedRowWidth;
+  assert.ok(
+    textColumnWidth >= 120,
+    `forced-side text column is only ${textColumnWidth}px at 412px viewport width`,
+  );
+
+  const landscape = chooseSubtitleBrowserLayout({
+    width: 915, height: 412, videoWidth: 1920, videoHeight: 1080,
+    orientationMode: 'horizontal',
+  });
+  assert.equal(landscape.orientation, 'side');
+  assert.ok(landscape.sideWidth <= 0.46 * 915);
+  assert.ok(landscape.sideWidth - fixedRowWidth >= 120);
+});
+
+test('keeps forced orientation clamped and adds phone-safe scroll and tap geometry', () => {
+  const forcedBottom = chooseSubtitleBrowserLayout({
+    width: 923, height: 412, videoWidth: 1920, videoHeight: 1080,
+    orientationMode: 'vertical', bottomPanelHeightPercent: 65,
+  });
+  assert.equal(forcedBottom.orientation, 'bottom');
+  assert.ok(forcedBottom.bottomHeight <= 0.82 * 412);
+  const forcedSide = chooseSubtitleBrowserLayout({
+    width: 360, height: 780, videoWidth: 720, videoHeight: 1280,
+    orientationMode: 'horizontal',
+  });
+  assert.equal(forcedSide.orientation, 'side');
+  assert.ok(forcedSide.sideWidth <= 360);
+
+  const source = mountCuePanel.toString();
+  assert.match(source, /max-width:calc\(100vw - 16px\);overflow-x:auto/);
+  assert.match(source, /padding:6px 10px calc\(8px \+ env\(safe-area-inset-bottom,0px\)\)/);
+  assert.match(source, /smb-mine\{width:48px;height:48px;min-width:48px;min-height:48px\}/);
+  assert.match(source, /smb-filterbar select,#stremio-migaku-cue-browser \.smb-filter-action\{min-height:48px\}/);
 });
 
 test('positions dual-language overlay in scaled player coordinates with subtitle-style text', () => {
@@ -260,8 +440,8 @@ test('positions dual-language overlay in scaled player coordinates with subtitle
   assert.match(source, /videoBounds\.height \* 0\.42, availableHeight\)\) \/ cssScaleY/);
   assert.match(source, /controlsBounds\.height < videoBounds\.height \* 0\.35/);
   assert.match(source, /controlsLayerHasBounds \? controlsBounds\.top : videoBounds\.bottom/);
-  assert.match(source, /Math\.min\(40, Math\.max\(12,/);
-  assert.match(source, /videoBounds\.height \* 0\.065/);
+  assert.match(source, /Math\.min\(72, Math\.max\(18,/);
+  assert.match(source, /videoBounds\.height \* 0\.085/);
   assert.match(source, /Math\.max\(videoBounds\.top \+ overlayHeight \+ safeMargin, preferredBottom\)/);
   assert.doesNotMatch(source, /captionLaneGap/);
   assert.match(source, /\.smb-overlay-target \.migaku-ruby[^}]*font-size:inherit!important;line-height:inherit!important/);

@@ -1,5 +1,6 @@
 import { createMigakuCard } from './migaku-creator.js';
 import { shouldUseSourceAudioFallback } from './capture-state.js';
+import { cueAudioCaptureWallBudget, cueAudioWindow, hasCompleteCueAudio } from './cue-audio-window.js';
 
 const MEDIA_KEY = 'latestCapturedCueMedia';
 const CAPTURE_TAB_KEY = 'directCaptureTabId';
@@ -28,9 +29,57 @@ function cueCaptureModeKey(requestId) {
   return `cue-capture-mode-${requestId}`;
 }
 
+function cueExpectedAudioKey(requestId) {
+  return `cue-expected-audio-${requestId}`;
+}
+
 function isStremioSender(sender) {
   try { return new URL(sender.tab?.url || '').origin === 'https://web.stremio.com'; }
   catch { return false; }
+}
+
+async function seekVideoForCuePreRoll(tabId, expectedCueStartMs, captureStartMs) {
+  const results = await chrome.scripting.executeScript({
+    target: { tabId },
+    world: 'MAIN',
+    func: (expectedStartMs, captureStart) => new Promise((resolve) => {
+      const visibleVideos = [...document.querySelectorAll('video')]
+        .filter((video) => video.getBoundingClientRect().width > 0
+          && video.getBoundingClientRect().height > 0
+          && Math.abs(video.currentTime * 1000 - expectedStartMs) <= 2_000)
+        .sort((a, b) => Math.abs(a.currentTime * 1000 - expectedStartMs)
+          - Math.abs(b.currentTime * 1000 - expectedStartMs)
+          || b.getBoundingClientRect().width * b.getBoundingClientRect().height
+            - a.getBoundingClientRect().width * a.getBoundingClientRect().height);
+      const [video] = visibleVideos;
+      if (!video || !video.paused || video.seeking) {
+        resolve({ ok: false, reason: 'Stremio video was not paused at the selected cue.' });
+        return;
+      }
+      const targetSeconds = captureStart / 1000;
+      if (Math.abs(video.currentTime - targetSeconds) < 0.04) {
+        resolve({ ok: true, currentTimeMs: video.currentTime * 1000, playbackRate: video.playbackRate });
+        return;
+      }
+      let timeout;
+      const finish = (ok) => {
+        clearTimeout(timeout);
+        video.removeEventListener('seeked', onSeeked);
+        resolve({ ok, currentTimeMs: video.currentTime * 1000, playbackRate: video.playbackRate });
+      };
+      const onSeeked = () => {
+        if (!video.seeking && Math.abs(video.currentTime - targetSeconds) < 0.12) finish(true);
+      };
+      video.addEventListener('seeked', onSeeked);
+      timeout = setTimeout(() => finish(false), 8_000);
+      video.currentTime = targetSeconds;
+      onSeeked();
+    }),
+    args: [expectedCueStartMs, captureStartMs],
+  });
+  const result = results?.[0]?.result;
+  if (!result?.ok) throw new Error('Stremio could not seek to the audio pre-roll point. Retry the sentence capture.');
+  return result;
 }
 
 async function ensureOffscreenDocument() {
@@ -198,20 +247,34 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       }
       let audioStarted = false;
       try {
+        const audioWindow = cueAudioWindow(message.startMs, message.endMs);
         const screenshot = await chrome.tabs.captureVisibleTab(sender.tab.windowId, { format: 'png' });
         const image = await offscreenMessage({
           type: 'offscreen-crop-screenshot', screenshot, rect: message.videoRect,
         });
-        await chrome.storage.session.set({ [`cue-image-${message.requestId}`]: image.base64 });
-        if (sourceCue) await chrome.storage.session.set({ [`cue-source-${message.requestId}`]: sourceCue });
-        // Finish frame processing before recording starts so screenshot work
-        // does not become silence at the beginning of the sentence clip.
+        // Screenshot the exact cue frame first, then seek back so tab audio has
+        // genuine spoken pre-roll instead of a silent delay before the cue.
+        const seek = await seekVideoForCuePreRoll(sender.tab.id, message.startMs, audioWindow.startMs);
+        await chrome.storage.session.set({ [cueExpectedAudioKey(message.requestId)]: {
+          captureStartMs: audioWindow.startMs,
+          cueEndMs: message.endMs,
+          playbackRate: seek.playbackRate,
+        } });
         await offscreenMessage({ type: 'offscreen-start-cue-audio', requestId: message.requestId });
         audioStarted = true;
-        sendResponse({ ok: true, imageCaptured: true });
+        await chrome.storage.session.set({ [`cue-image-${message.requestId}`]: image.base64 });
+        if (sourceCue) await chrome.storage.session.set({ [`cue-source-${message.requestId}`]: sourceCue });
+        sendResponse({
+          ok: true,
+          imageCaptured: true,
+          preRollMs: message.startMs - audioWindow.startMs,
+          postRollMs: audioWindow.endMs - message.endMs,
+          playbackRate: seek.playbackRate,
+          ...cueAudioCaptureWallBudget(audioWindow.startMs, audioWindow.endMs, seek.playbackRate),
+        });
       } catch (error) {
         if (audioStarted) await offscreenMessage({ type: 'offscreen-stop-cue-audio', requestId: message.requestId }).catch(() => {});
-        await chrome.storage.session.remove(`cue-image-${message.requestId}`).catch(() => {});
+        await chrome.storage.session.remove([`cue-image-${message.requestId}`, cueExpectedAudioKey(message.requestId)]).catch(() => {});
         if (sourceCue) {
           await chrome.storage.session.set({
             [sourceKey]: sourceCue,
@@ -235,14 +298,15 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       const imageKey = `cue-image-${message.requestId}`;
       const sourceKey = `cue-source-${message.requestId}`;
       const overrideModeKey = cueCaptureModeKey(message.requestId);
-      const modeState = await chrome.storage.session.get([CAPTURE_MODE_KEY, overrideModeKey]);
+      const expectedAudioKey = cueExpectedAudioKey(message.requestId);
+      const modeState = await chrome.storage.session.get([CAPTURE_MODE_KEY, overrideModeKey, expectedAudioKey]);
       const mode = modeState[overrideModeKey] || modeState[CAPTURE_MODE_KEY] || 'tab';
       let audio;
       let stored;
       if (mode === 'media-source') {
         stored = await chrome.storage.session.get(sourceKey);
         const sourceCue = stored[sourceKey];
-        await chrome.storage.session.remove([sourceKey, imageKey, overrideModeKey]).catch(() => {});
+        await chrome.storage.session.remove([sourceKey, imageKey, overrideModeKey, expectedAudioKey]).catch(() => {});
         if (!sourceCue) throw new Error('The selected cue source expired. Capture the sentence again.');
         const media = await offscreenMessage({
           type: 'offscreen-extract-source-cue', ...sourceCue,
@@ -254,6 +318,17 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           stored = await chrome.storage.session.get([imageKey, sourceKey]);
           try {
             audio = await offscreenMessage({ type: 'offscreen-stop-cue-audio', requestId: message.requestId });
+            const expected = modeState[expectedAudioKey];
+            if (expected && !hasCompleteCueAudio({
+              durationMs: audio.durationMs,
+              captureStartMs: expected.captureStartMs,
+              cueEndMs: expected.cueEndMs,
+              playbackRate: expected.playbackRate,
+            })) {
+              const incomplete = new Error('Stremio audio capture ended before the complete sentence was recorded.');
+              incomplete.code = 'AUDIO_CUE_INCOMPLETE';
+              throw incomplete;
+            }
           } catch (tabError) {
             const sourceCue = stored[sourceKey];
             if (!shouldUseSourceAudioFallback(tabError, sourceCue)) {
@@ -264,11 +339,11 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
               audio = extracted.audio;
               if (!stored[imageKey]) stored[imageKey] = extracted.image.base64;
             } catch (sourceError) {
-              throw new Error(`Tab audio was silent, and source audio fallback failed: ${sourceError.message || 'unsupported stream'}`);
+              throw new Error(`Tab audio was incomplete or unavailable, and source audio fallback failed: ${sourceError.message || 'unsupported stream'}`);
             }
           }
         } finally {
-          await chrome.storage.session.remove([imageKey, sourceKey, overrideModeKey]).catch(() => {});
+          await chrome.storage.session.remove([imageKey, sourceKey, overrideModeKey, expectedAudioKey]).catch(() => {});
         }
       }
       const imageBase64 = stored[`cue-image-${message.requestId}`];

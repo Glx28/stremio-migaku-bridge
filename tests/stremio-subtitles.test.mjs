@@ -147,6 +147,35 @@ test('parses ASS dialogue and pairs only the best-overlapping secondary cue', ()
   }]);
 });
 
+test('subtitle pairing keeps duplicate cues and first-in-order winner for equal overlaps', () => {
+  const target = [
+    { start: 0, end: 1000, text: 'target one' },
+    { start: 0, end: 1000, text: 'duplicate target' },
+    { start: 1000, end: 2000, text: 'target two' },
+  ];
+  const secondary = [
+    { start: 0, end: 600, text: 'first best overlap' },
+    { start: 0, end: 600, text: 'duplicate secondary' },
+    { start: 400, end: 1000, text: 'equal overlap later start' },
+    { start: 1000, end: 1500, text: 'adjacent cue match' },
+  ];
+
+  assert.deepEqual(pairParsedSubtitleTracks(target, secondary), [
+    { id: 'cue:0:1000:0', start: 0, end: 1000, target: 'target one', secondary: 'first best overlap' },
+    { id: 'cue:0:1000:1', start: 0, end: 1000, target: 'duplicate target', secondary: 'first best overlap' },
+    { id: 'cue:1000:2000:2', start: 1000, end: 2000, target: 'target two', secondary: 'adjacent cue match' },
+  ]);
+});
+
+test('subtitle pairing preserves the prior early-break behavior for unsorted secondary cues', () => {
+  const target = [{ start: 0, end: 1000, text: 'target' }];
+  const secondary = [
+    { start: 1000, end: 1500, text: 'break cue' },
+    { start: 0, end: 800, text: 'later array cue' },
+  ];
+  assert.equal(pairParsedSubtitleTracks(target, secondary)[0].secondary, '');
+});
+
 test('rejects a subtitle response without timed cues', () => {
   assert.throws(() => prepareSubtitleFile({ text: '<html>not a subtitle</html>', url: 'https://subtitles.example/s' }), /timed SRT, WebVTT, or ASS\/SSA/);
 });
