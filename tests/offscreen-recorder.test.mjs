@@ -3,11 +3,12 @@ import assert from 'node:assert/strict';
 
 class FakeMediaRecorder {
   static instances = [];
+  static supportedTypes = new Set(['audio/webm;codecs=opus']);
 
-  static isTypeSupported() { return true; }
+  static isTypeSupported(type) { return this.supportedTypes.has(type); }
 
-  constructor() {
-    this.mimeType = 'audio/webm;codecs=opus';
+  constructor(_stream, { mimeType } = {}) {
+    this.mimeType = mimeType || 'audio/webm;codecs=opus';
     this.state = 'inactive';
     this.listeners = new Map();
     FakeMediaRecorder.instances.push(this);
@@ -103,6 +104,15 @@ test('failed recorder chunks cannot leak into the next cue recording', async () 
     assert.equal(result.ok, true);
     assert.equal(atob(result.base64), 'next-cue-audio');
     assert.equal(result.durationMs, 200);
+
+    FakeMediaRecorder.supportedTypes = new Set(['audio/ogg;codecs=opus']);
+    await send({ type: 'offscreen-start-cue-audio', requestId: 'ogg' });
+    const oggRecorder = FakeMediaRecorder.instances[2];
+    oggRecorder.finalChunk = new Blob(['ogg-cue-audio']);
+    const oggResult = await send({ type: 'offscreen-stop-cue-audio', requestId: 'ogg' });
+    assert.equal(oggResult.ok, true);
+    assert.equal(oggResult.extension, 'ogg');
+    assert.equal(atob(oggResult.base64), 'ogg-cue-audio');
   } finally {
     delete globalThis.chrome;
     delete globalThis.AudioContext;

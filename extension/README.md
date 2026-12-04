@@ -26,7 +26,7 @@ The extension asks for access to the active Stremio tab. When a stream uses a se
 
 ## Language handling
 
-The bridge sends primary subtitle cues to Migaku Core using Migaku's selected learning language, then renders the token and word-status data returned by Migaku. It does not tokenize text or decide which words are known or unknown, and it does not block parsing based on a provider's possibly incorrect track-language label. Parsing starts for visible rows and a short look-ahead; secondary subtitles stay available for context without being parsed. If Migaku does not return cue data, the panel shows a retry message.
+The bridge sends primary subtitle cues to Migaku Core using Migaku's selected learning language, then renders the token and word-status data returned by Migaku. It does not tokenize text or decide which words are known or unknown, and it does not block parsing based on a provider's possibly incorrect track-language label. Parsing starts for visible rows and the next cue up to eight seconds before it appears; secondary subtitles stay available for context without being parsed. The on-screen caption reuses the parsed cue markup. If Migaku does not return cue data, the panel shows a retry message.
 
 ## Privacy and implementation
 

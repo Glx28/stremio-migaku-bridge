@@ -100,7 +100,9 @@ export async function pageCreateCard(card) {
 
   // Migaku's CardFormUpload accepts external assets as { id, src, title };
   // it fetches these URLs into Files before its own upload/save workflow.
-  const audio = toAsset(card.media.audio, 'stremio-sentence.webm', 'audio/webm');
+  const audioExtension = card.media.audio.extension === 'ogg' ? 'ogg' : 'webm';
+  const audioType = card.media.audio.mimeType || (audioExtension === 'ogg' ? 'audio/ogg' : 'audio/webm');
+  const audio = toAsset(card.media.audio, `stremio-sentence.${audioExtension}`, audioType);
   const image = toAsset(card.media.image, 'stremio-screenshot.png', 'image/png');
   const fields = {
     targetWord: card.targetWord,

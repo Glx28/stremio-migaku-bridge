@@ -36,6 +36,22 @@ test('starts capture and begins restoring subtitles without waiting for capture 
   assert.match(popupSource, /Subtitle browser is already open/);
 });
 
+test('subtitle loading continues when user-triggered audio capture fails or times out', () => {
+  const loadSelectedTracks = extractFunction(
+    popupSource,
+    'async function loadSelectedTracks({ requestAccess }) {',
+    'async function initialize() {',
+  );
+  assert.match(loadSelectedTracks, /permissionApi = await requestSelectedAccess\([\s\S]*?\);\s*setCaptureStatus\('Starting Stremio audio capture; subtitle loading continues\.'\);/);
+  assert.match(loadSelectedTracks, /void startDirectTabCapture\(\)\.then\([\s\S]*?\.catch\(\(error\) => \{[\s\S]*?Audio capture failed:/);
+  assert.doesNotMatch(loadSelectedTracks, /await startDirectTabCapture\(\)/);
+  assert.match(loadSelectedTracks, /const tracks = await prepareSelectedTracks\(permissionApi, selectedIndexesNow\);/);
+  assert.match(loadSelectedTracks, /panelResult = await evaluateInStremio\(mountCuePanel/);
+  assert.match(loadSelectedTracks, /const mountedPanel = await evaluateInStremio\(async \(\) =>/);
+  assert.match(loadSelectedTracks, /if \(panel\.hidden\) \{[\s\S]*?toggle\?\.click\(\);[\s\S]*?requestAnimationFrame\(\(\) => requestAnimationFrame\(resolve\)\)/);
+  assert.match(loadSelectedTracks, /return !panel\.hidden\s*\? \{ ok: true, cueCount \}/);
+});
+
 test('missing panel after reload restores the saved cue list when popup opens', () => {
   const panelStatus = extractFunction(
     popupSource,

@@ -130,7 +130,8 @@ function stopCueAudio(requestId) {
         resolve({
           ok: true,
           base64: toBase64(bytes),
-          extension: 'webm',
+          mimeType: recorder.mimeType || 'audio/webm',
+          extension: recorder.mimeType.toLowerCase().startsWith('audio/ogg') ? 'ogg' : 'webm',
           signal,
           durationMs: decoded.duration * 1000,
         });
@@ -293,7 +294,7 @@ async function extractSourceCueMedia({ url, startMs, endMs }) {
     const imageBytes = new Uint8Array(await imageBlob.arrayBuffer());
     return {
       ok: true,
-      audio: { base64: toBase64(audioBytes), extension: 'webm', signal, duration: outputTimestamp },
+      audio: { base64: toBase64(audioBytes), extension: 'webm', mimeType: 'audio/webm', signal, duration: outputTimestamp },
       image: { base64: toBase64(imageBytes), width: imageWidth, height: imageHeight },
     };
   } catch (error) {

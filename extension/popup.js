@@ -1,7 +1,7 @@
 import { mountCuePanel } from './cue-panel.js';
 import { selectCaptureMode } from './capture-state.js';
 import {
-  encodeSubtitleBase64, fetchSelectedSubtitle, inspectStremioPage, parseSubtitleCues, pairParsedSubtitleTracks, prepareSubtitleFile,
+  encodeSubtitleBase64, fetchSelectedSubtitleTracks, inspectStremioPage, parseSubtitleCues, pairParsedSubtitleTracks, prepareSubtitleFile,
   mediaSourceOriginPatterns, subtitleOriginPattern,
 } from './stremio-subtitles.js';
 import {
@@ -9,6 +9,9 @@ import {
 } from './subtitle-languages.js';
 import { applyTheme, TOKENS } from './theme.js';
 import { resolveTrackPreference, trackPreference } from './subtitle-track-preferences.js';
+import {
+  downloadSubtitleCandidate, makeUploadedSubtitleTrack, readUploadedSubtitleFile, searchJimakuSubtitles, searchSubdlSubtitles,
+} from './subtitle-providers.js';
 
 const $ = (id) => document.getElementById(id);
 let activeTab;
@@ -261,6 +264,7 @@ function selectedIndexes() {
 
 async function rememberSelectedTracks() {
   const indices = selectedIndexes();
+  if (indices.some((index) => subtitles[index]?.virtualText !== undefined)) return;
   await chrome.storage.local.set({
     selectedTargetSubtitle: trackPreference(subtitles[indices[0]]),
     selectedSecondarySubtitle: indices[1] === undefined ? '' : trackPreference(subtitles[indices[1]]),
@@ -296,7 +300,7 @@ async function restoreSelectedTracks() {
 
 async function requestSelectedAccess(additionalPermissions = [], includeMediaSource = false) {
   const selected = selectedIndexes().map((index) => subtitles[index]);
-  const origins = new Set(selected.map((track) => subtitleOriginPattern(track.url)));
+  const origins = new Set(selected.filter((track) => track.url).map((track) => subtitleOriginPattern(track.url)));
   if (includeMediaSource) {
     if (!stremioState.mediaSourceOrigin) {
       throw new Error('This stream does not expose a direct media URL for browser-based cue capture.');
@@ -304,6 +308,9 @@ async function requestSelectedAccess(additionalPermissions = [], includeMediaSou
     for (const origin of mediaSourceOriginPatterns(stremioState.mediaSourceUrl)) origins.add(origin);
   }
   const requestedOrigins = [...origins];
+  if (!requestedOrigins.length && !additionalPermissions.length) {
+    return { request: async () => true };
+  }
   const granted = await chrome.permissions.request({ origins: requestedOrigins, permissions: additionalPermissions });
   if (!granted) throw new Error(additionalPermissions.length
     ? 'Allow the selected subtitle source and in-memory Stremio capture permissions, then retry.'
@@ -312,11 +319,18 @@ async function requestSelectedAccess(additionalPermissions = [], includeMediaSou
 }
 
 async function prepareSelectedTracks(permissionApi, selected = selectedIndexes()) {
+  const selectedTracks = selected.map((trackIndex) => subtitles[trackIndex]);
+  const fetchedTracks = await fetchSelectedSubtitleTracks(
+    selectedTracks.filter((track) => track.virtualText === undefined), permissionApi,
+  );
+  let fetchedIndex = 0;
   const tracks = [];
   for (const [position, trackIndex] of selected.entries()) {
     const role = position === 0 ? 'target' : 'secondary';
     const track = subtitles[trackIndex];
-    const fetched = await fetchSelectedSubtitle(track, permissionApi);
+    const fetched = track.virtualText !== undefined
+      ? { text: track.virtualText, url: `https://subtitle.local/${encodeURIComponent(track.name || 'upload.srt')}` }
+      : fetchedTracks[fetchedIndex++];
     const prepared = prepareSubtitleFile({ ...fetched, language: track.language });
     const language = String(track.language || 'und').toLowerCase().replace(/[^a-z0-9-]/g, '').slice(0, 16) || 'und';
     let fingerprint = 0x811c9dc5;
@@ -337,6 +351,120 @@ async function prepareSelectedTracks(permissionApi, selected = selectedIndexes()
   return tracks;
 }
 
+function insertVirtualTrack(track, role = 'target') {
+  let index = subtitles.findIndex((item) => item.id === track.id);
+  if (index < 0) {
+    index = subtitles.length;
+    subtitles.push(track);
+  }
+  const key = subtitleLanguageKey(track);
+  selectedLanguages.add(key);
+  languagesInitialized = true;
+  renderLanguages();
+  renderTracks();
+  if (role === 'secondary' && $('target-track').value && Number($('target-track').value) !== index) {
+    $('secondary-track').value = String(index);
+  } else {
+    $('target-track').value = String(index);
+    if ($('secondary-track').value === String(index)) $('secondary-track').value = '';
+    renderSecondaryTracks($('secondary-track').value);
+  }
+  void rememberSelectedTracks().catch(() => {});
+  $('track-count').textContent = `${subtitles.length} track${subtitles.length === 1 ? '' : 's'}`;
+}
+
+async function requestProviderAccess(origins) {
+  const granted = await chrome.permissions.request({ origins });
+  if (!granted) throw new Error('Allow access to the selected subtitle provider, then retry.');
+}
+
+function renderProviderResults(candidates) {
+  const results = $('provider-results');
+  results.replaceChildren();
+  if (!candidates.length) {
+    results.textContent = 'No matching subtitle files found.';
+    return;
+  }
+  for (const candidate of candidates) {
+    const row = document.createElement('div');
+    row.className = 'provider-result';
+    const copy = document.createElement('div');
+    copy.className = 'provider-result-copy';
+    const name = document.createElement('div');
+    name.className = 'provider-result-name';
+    name.textContent = candidate.name;
+    const meta = document.createElement('div');
+    meta.className = 'provider-result-meta';
+    meta.textContent = `${candidate.provider} · ${candidate.language} · ${candidate.extension.toUpperCase()}${candidate.release ? ` · ${candidate.release}` : ''}`;
+    copy.append(name, meta);
+    const actions = document.createElement('div');
+    actions.className = 'provider-result-actions';
+    const target = document.createElement('button');
+    target.type = 'button';
+    target.textContent = 'Use as target';
+    target.addEventListener('click', () => void addProviderResult(candidate, 'target'));
+    const secondary = document.createElement('button');
+    secondary.type = 'button';
+    secondary.textContent = 'Use second';
+    secondary.addEventListener('click', () => void addProviderResult(candidate, 'secondary'));
+    actions.append(target, secondary);
+    row.append(copy, actions);
+    results.append(row);
+  }
+}
+
+async function addProviderResult(candidate, role) {
+  $('source-status').className = '';
+  $('source-status').textContent = 'Downloading subtitle into memory…';
+  try {
+    const content = await downloadSubtitleCandidate(candidate);
+    const track = {
+      id: candidate.id,
+      provider: candidate.provider,
+      name: content.name,
+      label: `${content.language} · ${content.provider} · ${content.format.toUpperCase()}`,
+      language: content.language,
+      url: '',
+      virtualText: content.text,
+      format: content.format,
+    };
+    insertVirtualTrack(track, role);
+    $('source-status').className = 'success';
+    $('source-status').textContent = `${candidate.provider} subtitle added. Choose Start learning to load it.`;
+  } catch (error) {
+    $('source-status').className = 'error';
+    $('source-status').textContent = error.message || 'Could not download this subtitle.';
+  }
+}
+
+async function searchProvider(provider) {
+  const status = $('source-status');
+  const key = provider === 'Jimaku' ? $('jimaku-key').value.trim() : $('subdl-key').value.trim();
+  status.className = '';
+  status.textContent = `Searching ${provider}…`;
+  $('search-jimaku').disabled = true;
+  $('search-subdl').disabled = true;
+  try {
+    await requestProviderAccess(provider === 'Jimaku'
+      ? ['https://jimaku.cc/*', 'https://www.jimaku.cc/*']
+      : ['https://api.subdl.com/*', 'https://dl.subdl.com/*']);
+    const query = $('subtitle-search-title').value.trim() || stremioState?.title || '';
+    const candidates = provider === 'Jimaku'
+      ? await searchJimakuSubtitles({ query, apiKey: key })
+      : await searchSubdlSubtitles({ query, apiKey: key, languages: $('subdl-languages').value });
+    renderProviderResults(candidates);
+    status.className = candidates.length ? 'success' : '';
+    status.textContent = candidates.length ? `${candidates.length} subtitle files found.` : `No ${provider} subtitles found for this title.`;
+  } catch (error) {
+    $('provider-results').replaceChildren();
+    status.className = 'error';
+    status.textContent = error.message || `${provider} search failed.`;
+  } finally {
+    $('search-jimaku').disabled = false;
+    $('search-subdl').disabled = false;
+  }
+}
+
 async function initializeStremio() {
   show('Reading the active Stremio stream…');
   stremioState = await evaluateInStremio(inspectStremioPage);
@@ -346,8 +474,8 @@ async function initializeStremio() {
   $('media-format').textContent = format && format !== 'UNKNOWN' ? `Stream format · ${format}` : '';
   $('media-format').hidden = !format || format === 'UNKNOWN';
   subtitles = Array.isArray(stremioState.subtitles) ? stremioState.subtitles : [];
-  if (!subtitles.length) throw new Error('This Stremio stream has no readable subtitle tracks.');
-  $('track-count').textContent = `${subtitles.length} track${subtitles.length === 1 ? '' : 's'}`;
+  if (!subtitles.length) $('source-status').textContent = 'No built-in subtitles found. Search a provider or upload a subtitle file.';
+  $('track-count').textContent = `${subtitles.length} built-in track${subtitles.length === 1 ? '' : 's'}`;
   const storedPins = await chrome.storage.local.get({ pinnedSubtitleLanguages: [] });
   pinnedLanguages = normalizePinnedSubtitleLanguages(
     subtitles,
@@ -357,7 +485,6 @@ async function initializeStremio() {
   selectedLanguages = new Set();
   languagesInitialized = false;
   $('title').textContent = stremioState.title || 'Stremio stream';
-  $('destination-status').textContent = 'Stremio plays the stream · this extension reads subtitles · Migaku handles lookup.';
   $('picker').hidden = false;
   renderLanguages();
   renderTracks();
@@ -381,6 +508,10 @@ async function initializeStremio() {
 }
 
 async function loadSelectedTracks({ requestAccess }) {
+  if (!subtitles.length) {
+    show('No built-in subtitles found. Search a provider or upload a subtitle file.');
+    return;
+  }
   $('load').disabled = true;
   $('quick-restore').disabled = true;
   $('cues').textContent = '';
@@ -391,7 +522,7 @@ async function loadSelectedTracks({ requestAccess }) {
     const sourceCaptureRequired = typeof chrome.tabCapture?.getMediaStreamId !== 'function'
       || typeof chrome.offscreen?.createDocument !== 'function';
     const allowSilentTabFallback = Boolean(stremioState.mediaSourceOrigin);
-    const origins = new Set(selected.map((track) => subtitleOriginPattern(track.url)));
+    const origins = new Set(selected.filter((track) => track.url).map((track) => subtitleOriginPattern(track.url)));
     if (sourceCaptureRequired) {
       if (!stremioState.mediaSourceOrigin) {
         throw new Error('This stream does not expose a direct media URL for browser-based cue capture.');
@@ -403,10 +534,17 @@ async function loadSelectedTracks({ requestAccess }) {
       permissionApi = await requestSelectedAccess(
         [], sourceCaptureRequired || allowSilentTabFallback,
       );
-      const started = await startDirectTabCapture();
-      if (!started) throw new Error('Allow in-memory Stremio audio capture to include sentence media in Migaku.');
+      setCaptureStatus('Starting Stremio audio capture; subtitle loading continues.');
+      void startDirectTabCapture().then((started) => {
+        if (!started) {
+          setCaptureStatus('Audio capture did not start. Mine sentence will report any capture failure.');
+        }
+      }).catch((error) => {
+        const detail = String(error?.message || 'unknown capture error').slice(0, 180);
+        setCaptureStatus(`Audio capture failed: ${detail}. Mine sentence will report any capture failure.`);
+      });
     } else {
-      const hasAccess = await chrome.permissions.contains({ origins: [...origins] });
+      const hasAccess = !origins.size || await chrome.permissions.contains({ origins: [...origins] });
       if (!hasAccess) {
         show('Select subtitles, then load once to allow their sources. Next time, opening this extension loads them automatically.');
         return;
@@ -433,12 +571,19 @@ async function loadSelectedTracks({ requestAccess }) {
       secondaryLanguage: selected[1] ? migakuLanguageCode(selected[1]) : '',
       theme: TOKENS,
     }], 'ISOLATED');
-    const mountedPanel = await evaluateInStremio(() => {
+    const mountedPanel = await evaluateInStremio(async () => {
       const panel = document.getElementById('stremio-migaku-cue-browser');
       const cueCount = panel?.querySelectorAll('.smb-card').length || 0;
-      return panel && cueCount > 0
+      if (!panel || cueCount === 0) return { ok: false, reason: 'The subtitle browser was not inserted into Stremio.' };
+      if (panel.hidden) {
+        const toggle = [...document.querySelectorAll('#stremio-migaku-player-toolbar button')]
+          .find((button) => /subtitle browser/i.test(button.getAttribute('aria-label') || ''));
+        toggle?.click();
+        await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      }
+      return !panel.hidden
         ? { ok: true, cueCount }
-        : { ok: false, reason: 'The subtitle browser was not inserted into Stremio.' };
+        : { ok: false, cueCount, reason: 'The subtitle browser loaded but did not open.' };
     });
     if (!mountedPanel?.ok && panelResult?.reason) mountedPanel.reason = panelResult.reason;
     panelResult = mountedPanel;
@@ -491,6 +636,34 @@ $('target-track').addEventListener('change', () => {
 $('secondary-track').addEventListener('change', () => void rememberSelectedTracks().catch(() => {}));
 
 $('load').addEventListener('click', () => void loadSelectedTracks({ requestAccess: true }));
+$('search-jimaku').addEventListener('click', () => void searchProvider('Jimaku'));
+$('search-subdl').addEventListener('click', () => void searchProvider('SubDL'));
+$('save-provider-keys').addEventListener('click', async () => {
+  await chrome.storage.local.set({ jimakuApiKey: $('jimaku-key').value.trim(), subdlApiKey: $('subdl-key').value.trim() });
+  $('source-status').className = 'success';
+  $('source-status').textContent = 'Provider keys saved in this browser profile.';
+});
+$('subtitle-upload').addEventListener('change', async (event) => {
+  const file = event.currentTarget.files?.[0];
+  if (!file) return;
+  $('source-status').className = '';
+  $('source-status').textContent = 'Reading subtitle into memory…';
+  try {
+    if (file.size > 8_000_000) throw new Error('Subtitle files must be 8 MB or smaller.');
+    const text = await readUploadedSubtitleFile(file);
+    const track = makeUploadedSubtitleTrack(file, text, $('upload-language').value);
+    insertVirtualTrack(track, $('target-track').value ? 'secondary' : 'target');
+    $('source-status').className = 'success';
+    $('source-status').textContent = 'Subtitle added in memory. Choose Start learning to load it.';
+  } catch (error) {
+    $('source-status').className = 'error';
+    $('source-status').textContent = error.message || 'Could not read this subtitle file.';
+  }
+});
+void chrome.storage.local.get({ jimakuApiKey: '', subdlApiKey: '' }).then(({ jimakuApiKey, subdlApiKey }) => {
+  $('jimaku-key').value = jimakuApiKey;
+  $('subdl-key').value = subdlApiKey;
+});
 $('quick-restore').addEventListener('click', async () => {
   try {
     const restore = await restoreSelectedTracks();

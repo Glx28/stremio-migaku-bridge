@@ -353,7 +353,11 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         mediaKey,
         createdAt: Date.now(),
         media: {
-          audio: { base64: audio.base64, extension: audio.extension || 'webm' },
+          audio: {
+            base64: audio.base64,
+            extension: audio.extension || 'webm',
+            mimeType: audio.mimeType || (audio.extension === 'ogg' ? 'audio/ogg' : 'audio/webm'),
+          },
           image: { base64: imageBase64, extension: 'png' },
         },
       } });

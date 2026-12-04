@@ -1,5 +1,5 @@
-export const CUE_AUDIO_PRE_ROLL_MS = 1_000;
-export const CUE_AUDIO_POST_ROLL_MS = 1_500;
+export const CUE_AUDIO_PRE_ROLL_MS = 4_000;
+export const CUE_AUDIO_POST_ROLL_MS = 6_000;
 export const MAX_CUE_AUDIO_MS = 60_000;
 export const CUE_AUDIO_DURATION_TOLERANCE_MS = 250;
 export const MAX_CUE_CAPTURE_WALL_MS = 20 * 60_000;

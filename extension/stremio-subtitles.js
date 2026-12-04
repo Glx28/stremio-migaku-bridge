@@ -207,6 +207,10 @@ export async function fetchSelectedSubtitle(selected, permissionsApi, fetcher = 
   return { text, contentType: response.headers.get('content-type') || '', url: url.href };
 }
 
+export function fetchSelectedSubtitleTracks(selected, permissionsApi, fetcher = fetch) {
+  return Promise.all(selected.map((track) => fetchSelectedSubtitle(track, permissionsApi, fetcher)));
+}
+
 export function prepareSubtitleFile({ text, contentType = '', url = '', language = 'und' }) {
   if (typeof text !== 'string' || !text.trim()) throw new Error('The selected subtitle is empty.');
   const body = text.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n').trim();

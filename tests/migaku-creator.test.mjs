@@ -187,3 +187,42 @@ test('Migaku Memory event carries target, exact sentence, and uploadable media a
     else globalThis.MutationObserver = original.MutationObserver;
   }
 });
+
+test('Migaku audio asset keeps the recorder container and file extension aligned', async () => {
+  const original = {
+    location: globalThis.location,
+    window: globalThis.window,
+    document: globalThis.document,
+    MutationObserver: globalThis.MutationObserver,
+  };
+  let dispatched;
+  globalThis.MutationObserver = class {
+    constructor(callback) { this.callback = callback; globalThis.MutationObserver.last = this; }
+    observe() {}
+    disconnect() {}
+  };
+  globalThis.location = { origin: 'https://study.migaku.com' };
+  globalThis.document = { title: 'Migaku Memory', body: { innerText: '' } };
+  globalThis.window = { dispatchEvent(event) {
+    dispatched = event;
+    globalThis.document.body.innerText = 'New card added to Mining';
+    globalThis.MutationObserver.last.callback();
+  } };
+  const oggCard = {
+    ...card,
+    media: {
+      ...card.media,
+      audio: { base64: 'b2dn', extension: 'ogg', mimeType: 'audio/ogg;codecs=opus' },
+    },
+  };
+  try {
+    await pageCreateCard(oggCard);
+    assert.equal(dispatched.detail.fields.sentenceAudio[0].src, 'data:audio/ogg;codecs=opus;base64,b2dn');
+    assert.equal(dispatched.detail.fields.sentenceAudio[0].title, 'stremio-sentence.ogg');
+  } finally {
+    for (const key of Object.keys(original)) {
+      if (original[key] === undefined) delete globalThis[key];
+      else globalThis[key] = original[key];
+    }
+  }
+});
