@@ -39,8 +39,8 @@ test('keeps visible subtitle-browser controls large and wired to their actions',
   assert.match(cuePanel, /#stremio-migaku-cue-browser \.smb-close,#stremio-migaku-cue-browser \.smb-hide-header,#stremio-migaku-cue-browser \.smb-more-settings\{[^}]*width:48px!important;height:48px!important/);
   assert.match(cuePanel, /#stremio-migaku-player-toolbar button\{width:48px;height:48px;min-width:48px;min-height:48px/);
   assert.match(cuePanel, /#stremio-migaku-edge-restore\{[^}]*width:56px;height:56px;min-width:56px;min-height:56px/);
-  assert.match(cuePanel, /\.smb-mine\{[^}]*width:44px;height:44px;min-width:44px;min-height:44px/);
-  assert.match(cuePanel, /\.smb-time-jump\{[^}]*min-width:56px;min-height:34px/);
+  assert.match(cuePanel, /\.smb-mine\{[^}]*width:48px;height:48px;min-width:48px;min-height:48px/);
+  assert.match(cuePanel, /\.smb-time-jump\{[^}]*min-width:128px;max-width:128px;min-height:30px/);
   assert.match(cuePanel, /orientationInput\.addEventListener\('change'/);
   assert.match(cuePanel, /\['auto', 'horizontal', 'vertical'\]/);
   assert.match(cuePanel, /fontDown\.addEventListener\('click', \(\) => changeSubtitleFontSize\(-2\)\)/);

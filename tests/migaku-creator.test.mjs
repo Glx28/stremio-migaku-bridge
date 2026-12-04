@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createMigakuCard } from '../extension/migaku-creator.js';
-import { pageCreateCard } from '../extension/native-migaku-creator.js';
+import { newlyAddedMigakuCards, pageCreateCard } from '../extension/native-migaku-creator.js';
 
 const card = {
   targetWord: 'bonjour',
@@ -13,9 +13,10 @@ const card = {
   },
 };
 
-function fakeChrome({ pageResult = { dispatched: true }, persistedResult = { exists: false } } = {}) {
+function fakeChrome({ pageResult = { dispatched: true }, beforeCards = [], persistedResult = [] } = {}) {
   const calls = [];
   const tab = { id: 17, windowId: 5, url: 'https://study.migaku.com/', status: 'complete' };
+  let snapshotCalls = 0;
   const browser = {
     tabs: {
       async query(query) { calls.push(['query', query]); return [tab]; },
@@ -30,7 +31,10 @@ function fakeChrome({ pageResult = { dispatched: true }, persistedResult = { exi
       async executeScript(options) {
         calls.push(['executeScript', options]);
         if (options.func.name === 'isMigakuMemoryAppReady') return [{ result: true }];
-        return [{ result: options.args?.length === 2 ? persistedResult : pageResult }];
+        if (options.func.name === 'readMigakuCardSnapshot') {
+          return [{ result: snapshotCalls++ === 0 ? beforeCards : persistedResult }];
+        }
+        return [{ result: pageResult }];
       },
     },
   };
@@ -42,14 +46,15 @@ test('one-button handoff targets Migaku Memory visible app with exact cue and ca
   const result = await createMigakuCard(card, browser);
   const executions = calls.filter(([name]) => name === 'executeScript');
   const handoff = executions.find(([, options]) => options.args?.[0] === card)[1];
-  assert.equal(executions.length, 4);
+  assert.equal(executions.length, 5);
   assert.equal(executions[0][1].func.name, 'isMigakuMemoryAppReady');
   assert.equal(executions[1][1].func.name, 'isMigakuMemoryAppReady');
+  assert.equal(executions[2][1].func.name, 'readMigakuCardSnapshot');
   assert.equal(handoff.target.tabId, 17);
   assert.equal(handoff.world, 'MAIN');
   assert.deepEqual(handoff.args, [card]);
   assert.deepEqual(calls.find(([name]) => name === 'focus').slice(1), [5, { focused: true }]);
-  assert.equal(result.status, 'save-confirmation-not-observed');
+  assert.equal(result.status, 'submission-not-confirmed');
   assert.equal(result.tabId, 17);
 });
 
@@ -59,7 +64,8 @@ test('waits for the Migaku Memory application to mount before dispatching the ca
   const executions = calls.filter(([name]) => name === 'executeScript');
   assert.equal(executions[0][1].func.name, 'isMigakuMemoryAppReady');
   assert.equal(executions[1][1].func.name, 'isMigakuMemoryAppReady');
-  assert.equal(executions[2][1].args?.[0], card);
+  assert.equal(executions[2][1].func.name, 'readMigakuCardSnapshot');
+  assert.equal(executions[3][1].args?.[0], card);
 });
 
 test('card handoff rejects missing cue media before opening Migaku', async () => {
@@ -76,13 +82,56 @@ test('card handoff reports a page that did not accept Migaku event', async () =>
 test('confirms delayed card creation from Migaku Memory after reload', async () => {
   const { browser, calls } = fakeChrome({
     pageResult: { dispatched: true, saveConfirmed: false },
-    persistedResult: { exists: true },
+    persistedResult: [{ signature: 'new-card', audioVerified: false, imageVerified: false }],
   });
   const result = await createMigakuCard(card, browser);
-  assert.equal(result.status, 'card-save-confirmed');
+  assert.equal(result.status, 'card-persisted-media-unverified');
+  assert.equal(result.saveConfirmed, true);
   assert.equal(result.persistenceVerified, true);
-  assert.equal(result.confirmationText, 'Card found in Migaku Memory after reload.');
+  assert.equal(result.mediaPersistenceVerified, false);
+  assert.equal(result.audioPersistenceVerified, false);
+  assert.equal(result.imagePersistenceVerified, false);
+  assert.equal(result.confirmationText, 'Card found in Migaku Memory after reload; media attachments were not verified.');
   assert.deepEqual(calls.find(([name]) => name === 'reload').slice(1), [17]);
+});
+
+test('submission acknowledgement alone never counts as persisted card success', async () => {
+  const { browser } = fakeChrome({ pageResult: { dispatched: true, submissionAcknowledged: true } });
+  const result = await createMigakuCard(card, browser);
+  assert.equal(result.submissionAcknowledged, true);
+  assert.equal(result.saveConfirmed, false);
+  assert.equal(result.persistenceVerified, false);
+  assert.equal(result.mediaPersistenceVerified, false);
+  assert.equal(result.status, 'submission-acknowledged-not-persisted');
+});
+
+test('reports media persistence only when the verifier finds playable audio and a rendered image', async () => {
+  const { browser } = fakeChrome({
+    pageResult: { dispatched: true, submissionAcknowledged: true },
+    persistedResult: [{ signature: 'new-card', audioVerified: true, imageVerified: true }],
+  });
+  const result = await createMigakuCard(card, browser);
+  assert.equal(result.status, 'card-and-media-persisted');
+  assert.equal(result.persistenceVerified, true);
+  assert.equal(result.mediaPersistenceVerified, true);
+  assert.equal(result.audioPersistenceVerified, true);
+  assert.equal(result.imagePersistenceVerified, true);
+});
+
+test('an older matching card with attached media cannot confirm this submission', async () => {
+  const existing = { signature: 'same-card', audioVerified: true, imageVerified: true };
+  const { browser } = fakeChrome({ beforeCards: [existing], persistedResult: [existing] });
+  const result = await createMigakuCard(card, browser);
+  assert.equal(result.saveConfirmed, false);
+  assert.equal(result.mediaPersistenceVerified, false);
+  assert.equal(result.status, 'submission-not-confirmed');
+});
+
+test('detects newly created duplicate cards using a multiset snapshot', () => {
+  const existing = { signature: 'same-card', audioVerified: true, imageVerified: true };
+  const duplicate = { signature: 'same-card', audioVerified: true, imageVerified: true };
+  assert.deepEqual(newlyAddedMigakuCards([existing], [existing, duplicate]), [duplicate]);
+  assert.deepEqual(newlyAddedMigakuCards([existing, duplicate], [existing]), []);
 });
 
 test('card handoff fails closed when browser scripting APIs are unavailable', async () => {
@@ -112,7 +161,7 @@ test('Migaku Memory event carries target, exact sentence, and uploadable media a
   try {
     const result = await pageCreateCard(card);
     assert.equal(result.dispatched, true);
-    assert.equal(result.saveConfirmed, true);
+    assert.equal(result.submissionAcknowledged, true);
     assert.equal(result.confirmationText, 'New card added to Mining');
     assert.equal(dispatched.type, 'MIGAKU_APP_SRS::DICTIONARY_SEND_CARD');
     assert.equal(dispatched.detail.autoCreate, true);
@@ -136,5 +185,44 @@ test('Migaku Memory event carries target, exact sentence, and uploadable media a
     else globalThis.document = original.document;
     if (original.MutationObserver === undefined) delete globalThis.MutationObserver;
     else globalThis.MutationObserver = original.MutationObserver;
+  }
+});
+
+test('Migaku audio asset keeps the recorder container and file extension aligned', async () => {
+  const original = {
+    location: globalThis.location,
+    window: globalThis.window,
+    document: globalThis.document,
+    MutationObserver: globalThis.MutationObserver,
+  };
+  let dispatched;
+  globalThis.MutationObserver = class {
+    constructor(callback) { this.callback = callback; globalThis.MutationObserver.last = this; }
+    observe() {}
+    disconnect() {}
+  };
+  globalThis.location = { origin: 'https://study.migaku.com' };
+  globalThis.document = { title: 'Migaku Memory', body: { innerText: '' } };
+  globalThis.window = { dispatchEvent(event) {
+    dispatched = event;
+    globalThis.document.body.innerText = 'New card added to Mining';
+    globalThis.MutationObserver.last.callback();
+  } };
+  const oggCard = {
+    ...card,
+    media: {
+      ...card.media,
+      audio: { base64: 'b2dn', extension: 'ogg', mimeType: 'audio/ogg;codecs=opus' },
+    },
+  };
+  try {
+    await pageCreateCard(oggCard);
+    assert.equal(dispatched.detail.fields.sentenceAudio[0].src, 'data:audio/ogg;codecs=opus;base64,b2dn');
+    assert.equal(dispatched.detail.fields.sentenceAudio[0].title, 'stremio-sentence.ogg');
+  } finally {
+    for (const key of Object.keys(original)) {
+      if (original[key] === undefined) delete globalThis[key];
+      else globalThis[key] = original[key];
+    }
   }
 });

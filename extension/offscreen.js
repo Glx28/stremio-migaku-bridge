@@ -1,11 +1,10 @@
 import { audioCodecLabel, hasAudibleAudioSignal, measureAudioSignal } from './media-validation.js';
 import { isReusableTabAudioCapture } from './capture-state.js';
+import { cueAudioWindow, MAX_CUE_AUDIO_MS } from './cue-audio-window.js';
 
 let tabStream;
 let audioContext;
-let audioRecorder;
-let audioChunks = [];
-let cueRequestId = '';
+let cueRecording;
 let tabCaptureTabId = null;
 
 function captureError(message, code) {
@@ -24,7 +23,7 @@ function toBase64(bytes) {
 }
 
 async function stopTabCapture() {
-  if (audioRecorder?.state === 'recording') throw captureError('A cue recording is still active.', 'TAB_AUDIO_BUSY');
+  if (cueRecording?.recorder.state === 'recording') throw captureError('A cue recording is still active.', 'TAB_AUDIO_BUSY');
   tabStream?.getTracks().forEach((track) => track.stop());
   tabStream = undefined;
   tabCaptureTabId = null;
@@ -80,7 +79,7 @@ async function startCueAudio(requestId) {
   if (!tabStream?.getAudioTracks().some((track) => track.readyState === 'live')) {
     throw captureError('Start learning to enable Stremio audio capture first.', 'TAB_AUDIO_TRACK_MISSING');
   }
-  if (audioRecorder?.state === 'recording') throw captureError('Another cue capture is already running.', 'TAB_AUDIO_BUSY');
+  if (cueRecording?.recorder.state === 'recording') throw captureError('Another cue capture is already running.', 'TAB_AUDIO_BUSY');
   if (audioContext?.state !== 'running') await audioContext?.resume();
   if (audioContext?.state !== 'running') {
     throw captureError('Chrome suspended Stremio audio capture. Start learning again from the extension.', 'TAB_AUDIO_CONTEXT_SUSPENDED');
@@ -89,29 +88,37 @@ async function startCueAudio(requestId) {
   const mimeType = ['audio/webm;codecs=opus', 'audio/webm', 'audio/ogg;codecs=opus']
     .find((candidate) => MediaRecorder.isTypeSupported(candidate));
   if (!mimeType) throw new Error('This Chrome build has no supported Opus audio recorder.');
-  audioChunks = [];
-  cueRequestId = requestId;
-  audioRecorder = new MediaRecorder(audioOnly, { mimeType });
-  audioRecorder.addEventListener('dataavailable', (event) => {
-    if (event.data?.size) audioChunks.push(event.data);
+  const recording = { requestId, chunks: [], recorder: new MediaRecorder(audioOnly, { mimeType }) };
+  cueRecording = recording;
+  recording.recorder.addEventListener('dataavailable', (event) => {
+    if (event.data?.size) recording.chunks.push(event.data);
   });
-  audioRecorder.start(100);
+  try { recording.recorder.start(100); }
+  catch (error) {
+    if (cueRecording === recording) cueRecording = undefined;
+    throw error;
+  }
   return { ok: true, mimeType };
 }
 
 function stopCueAudio(requestId) {
-  if (requestId !== cueRequestId || audioRecorder?.state !== 'recording') {
+  const recording = cueRecording;
+  if (!recording || requestId !== recording.requestId || recording.recorder.state !== 'recording') {
     throw new Error('No matching cue recording is active.');
   }
   return new Promise((resolve, reject) => {
-    const recorder = audioRecorder;
+    const { recorder } = recording;
+    let settled = false;
+    const clearRecording = () => {
+      if (cueRecording === recording) cueRecording = undefined;
+    };
     recorder.addEventListener('stop', async () => {
+      if (settled) return;
+      settled = true;
       try {
-        const blob = new Blob(audioChunks, { type: recorder.mimeType });
+        const blob = new Blob(recording.chunks, { type: recorder.mimeType });
         const bytes = new Uint8Array(await blob.arrayBuffer());
-        audioChunks = [];
-        audioRecorder = undefined;
-        cueRequestId = '';
+        recording.chunks = [];
         if (!bytes.length) throw captureError('The captured audio was empty.', 'AUDIO_EMPTY');
         let decoded;
         try { decoded = await audioContext.decodeAudioData(await blob.arrayBuffer()); }
@@ -120,11 +127,33 @@ function stopCueAudio(requestId) {
         if (!hasAudibleAudioSignal(signal)) {
           throw captureError('This Stremio stream has no audible audio for the selected sentence.', 'AUDIO_NO_AUDIBLE_SIGNAL');
         }
-        resolve({ ok: true, base64: toBase64(bytes), extension: 'webm', signal });
+        resolve({
+          ok: true,
+          base64: toBase64(bytes),
+          mimeType: recorder.mimeType || 'audio/webm',
+          extension: recorder.mimeType.toLowerCase().startsWith('audio/ogg') ? 'ogg' : 'webm',
+          signal,
+          durationMs: decoded.duration * 1000,
+        });
       } catch (error) { reject(error); }
+      finally { clearRecording(); }
     }, { once: true });
-    recorder.addEventListener('error', (event) => reject(captureError(event.error?.message || 'Audio recording failed.', 'AUDIO_RECORDING_FAILED')), { once: true });
-    recorder.stop();
+    recorder.addEventListener('error', (event) => {
+      if (settled) return;
+      settled = true;
+      recording.chunks = [];
+      clearRecording();
+      reject(captureError(event.error?.message || 'Audio recording failed.', 'AUDIO_RECORDING_FAILED'));
+    }, { once: true });
+    try { recorder.stop(); }
+    catch (error) {
+      if (!settled) {
+        settled = true;
+        recording.chunks = [];
+        clearRecording();
+        reject(captureError(error?.message || 'Audio recording failed.', 'AUDIO_RECORDING_FAILED'));
+      }
+    }
   });
 }
 
@@ -176,7 +205,8 @@ async function extractSourceCueMedia({ url, startMs, endMs }) {
     }
     const start = startMs / 1000;
     const end = endMs / 1000;
-    if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end <= start || end - start > 60) {
+    if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end <= start
+      || end - start > MAX_CUE_AUDIO_MS / 1000) {
       throw cueCaptureError('The selected subtitle cue has invalid timing.');
     }
     input = new Input({
@@ -194,9 +224,15 @@ async function extractSourceCueMedia({ url, startMs, endMs }) {
     if (!audioTrack || !videoTrack) {
       throw cueCaptureError('The selected Stremio stream has no decodable audio and video tracks.');
     }
-    const [audioDecodable, videoDecodable] = await Promise.all([
+    const [audioDecodable, videoDecodable, metadataDuration] = await Promise.all([
       audioTrack.canDecode(), videoTrack.canDecode(),
+      audioTrack.getDurationFromMetadata({ skipLiveWait: true }).catch(() => null),
     ]);
+    const mediaDurationMs = Number.isFinite(metadataDuration) && metadataDuration > 0
+      ? metadataDuration * 1000 : null;
+    let audioWindow;
+    try { audioWindow = cueAudioWindow(startMs, endMs, mediaDurationMs); }
+    catch (error) { throw cueCaptureError(error.message); }
     if (!audioDecodable || !videoDecodable) {
       if (!audioDecodable) {
         throw cueCaptureError(`Chrome cannot decode this stream's ${audioCodecLabel(audioTrack.codec)} audio track.`);
@@ -228,10 +264,10 @@ async function extractSourceCueMedia({ url, startMs, endMs }) {
     let sumSquares = 0;
     let sampleCount = 0;
     let peak = 0;
-    for await (const sample of audioSink.samples(start, end)) {
+    for await (const sample of audioSink.samples(audioWindow.startMs / 1000, audioWindow.endMs / 1000)) {
       try {
-        const firstFrame = Math.max(0, Math.ceil((start - sample.timestamp) * sample.sampleRate));
-        const lastFrame = Math.min(sample.numberOfFrames, Math.ceil((end - sample.timestamp) * sample.sampleRate));
+        const firstFrame = Math.max(0, Math.ceil((audioWindow.startMs / 1000 - sample.timestamp) * sample.sampleRate));
+        const lastFrame = Math.min(sample.numberOfFrames, Math.ceil((audioWindow.endMs / 1000 - sample.timestamp) * sample.sampleRate));
         if (lastFrame <= firstFrame) continue;
         const clip = sample.trim(firstFrame, lastFrame);
         try {
@@ -258,7 +294,7 @@ async function extractSourceCueMedia({ url, startMs, endMs }) {
     const imageBytes = new Uint8Array(await imageBlob.arrayBuffer());
     return {
       ok: true,
-      audio: { base64: toBase64(audioBytes), extension: 'webm', signal, duration: outputTimestamp },
+      audio: { base64: toBase64(audioBytes), extension: 'webm', mimeType: 'audio/webm', signal, duration: outputTimestamp },
       image: { base64: toBase64(imageBytes), width: imageWidth, height: imageHeight },
     };
   } catch (error) {

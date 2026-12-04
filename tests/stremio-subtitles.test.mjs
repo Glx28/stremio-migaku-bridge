@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  encodeSubtitleBase64, fetchSelectedSubtitle, inferStreamFormat, inspectStremioPlayback,
+  encodeSubtitleBase64, fetchSelectedSubtitle, fetchSelectedSubtitleTracks, inferStreamFormat, inspectStremioPlayback,
   inspectStremioPage, mediaSourceOriginPatterns, pairParsedSubtitleTracks, parseSubtitleCues, prepareSubtitleFile, subtitleOriginPattern,
 } from '../extension/stremio-subtitles.js';
 
@@ -147,6 +147,35 @@ test('parses ASS dialogue and pairs only the best-overlapping secondary cue', ()
   }]);
 });
 
+test('subtitle pairing keeps duplicate cues and first-in-order winner for equal overlaps', () => {
+  const target = [
+    { start: 0, end: 1000, text: 'target one' },
+    { start: 0, end: 1000, text: 'duplicate target' },
+    { start: 1000, end: 2000, text: 'target two' },
+  ];
+  const secondary = [
+    { start: 0, end: 600, text: 'first best overlap' },
+    { start: 0, end: 600, text: 'duplicate secondary' },
+    { start: 400, end: 1000, text: 'equal overlap later start' },
+    { start: 1000, end: 1500, text: 'adjacent cue match' },
+  ];
+
+  assert.deepEqual(pairParsedSubtitleTracks(target, secondary), [
+    { id: 'cue:0:1000:0', start: 0, end: 1000, target: 'target one', secondary: 'first best overlap' },
+    { id: 'cue:0:1000:1', start: 0, end: 1000, target: 'duplicate target', secondary: 'first best overlap' },
+    { id: 'cue:1000:2000:2', start: 1000, end: 2000, target: 'target two', secondary: 'adjacent cue match' },
+  ]);
+});
+
+test('subtitle pairing preserves the prior early-break behavior for unsorted secondary cues', () => {
+  const target = [{ start: 0, end: 1000, text: 'target' }];
+  const secondary = [
+    { start: 1000, end: 1500, text: 'break cue' },
+    { start: 0, end: 800, text: 'later array cue' },
+  ];
+  assert.equal(pairParsedSubtitleTracks(target, secondary)[0].secondary, '');
+});
+
 test('rejects a subtitle response without timed cues', () => {
   assert.throws(() => prepareSubtitleFile({ text: '<html>not a subtitle</html>', url: 'https://subtitles.example/s' }), /timed SRT, WebVTT, or ASS\/SSA/);
 });
@@ -164,6 +193,25 @@ test('requests only the selected subtitle host and fetches without cookies', asy
   assert.equal(requestOptions.credentials, 'omit');
   assert.equal(requestOptions.redirect, 'error');
   assert.match(result.text, /Scales!/);
+});
+
+test('fetches target and secondary tracks concurrently while preserving their order', async () => {
+  const pending = [];
+  const subtitleBody = (text) => `1\n00:00:01,000 --> 00:00:02,000\n${text}`;
+  const fetcher = (url) => new Promise((resolve) => pending.push({ url, resolve }));
+  const permissionsApi = { async request() { return true; } };
+  const selected = [
+    { url: 'https://subs.example/target.srt' },
+    { url: 'https://subs.example/secondary.srt' },
+  ];
+  const fetched = fetchSelectedSubtitleTracks(selected, permissionsApi, fetcher);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(pending.length, 2);
+  const response = (text) => ({ ok: true, headers: { get: () => 'text/plain' }, text: async () => text });
+  pending[1].resolve(response(subtitleBody('English')));
+  pending[0].resolve(response(subtitleBody('中文')));
+  const result = await fetched;
+  assert.deepEqual(result.map(({ text }) => text.split('\n').at(-1)), ['中文', 'English']);
 });
 
 test('rejects subtitle URLs with embedded credentials or unsupported schemes', () => {

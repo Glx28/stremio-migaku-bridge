@@ -1,4 +1,4 @@
-# Stremio Migaku Bridge 0.0.2
+# Stremio Migaku Bridge 0.0.4
 
 Chromium extension for mining Stremio Web subtitles with Migaku. The extension reads the selected subtitle tracks, renders parsed subtitle cues in the player, captures the chosen cue's audio and frame, and hands the sentence to Migaku's card workflow. Migaku remains responsible for multilingual parsing and known/unknown word status.
 
@@ -12,7 +12,7 @@ Android and other Chromium browsers have not been verified for this release.
 
 ## Install
 
-1. Download and extract `stremio-migaku-bridge-0.0.2.zip` from the release.
+1. Download and extract `stremio-migaku-bridge-0.0.4.zip` from the v0.0.4 GitHub release.
 2. Open `chrome://extensions` (or the browser's equivalent extensions page) and enable Developer mode.
 3. Choose **Load unpacked** and select the extracted folder.
 4. Open a Stremio Web stream. Click the extension icon once when it shows the pointer overlay to enable recording for that tab.
@@ -53,5 +53,9 @@ The release package is Native-only. It contains no Native Messaging host, debugg
 - `storage` keeps subtitle and layout preferences in the browser.
 - `tabCapture` and `offscreen` process cue media in memory.
 - Optional HTTP(S) host access is requested for selected subtitle and media origins.
+
+The subtitle picker can search Jimaku for Japanese subtitles and SubDL for subtitles in its supported languages. Searches happen only after you press the provider button. Add your own provider keys under **Provider API keys**; keys are stored in this browser profile and are not bundled with the extension. No-match results are expected for some streams. You can also load `.srt`, `.vtt`, `.ass`, or `.ssa` files. Provider downloads and manual uploads remain in memory until selected and loaded; no subtitle file is written to disk.
+
+Provider references: [Jimaku API](https://github.com/Zielzy/M-Stream-Bridge) and [SubDL Developer API](https://subdl.com/developers).
 
 No browser profile, credentials, personal media, test cards, logs, or screenshots are included in the release archive. The card handoff depends on Migaku's existing in-page workflow and may change when Migaku updates its extension.

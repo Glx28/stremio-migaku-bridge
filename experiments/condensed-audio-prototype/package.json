@@ -1,0 +1,8 @@
+{
+  "name": "stremio-migaku-condensed-audio-prototype",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test *.test.mjs"
+  }
+}

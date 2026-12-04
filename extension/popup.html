@@ -8,14 +8,6 @@
 </head>
 <body>
   <main class="app-shell">
-    <header class="brand-row">
-      <span class="brand-mark" aria-hidden="true">S</span>
-      <div>
-        <p class="eyebrow">STREMIO + MIGAKU</p>
-        <p class="brand-caption">Subtitle learning</p>
-      </div>
-    </header>
-
     <section class="session" aria-labelledby="title">
       <div class="session-heading">
         <div class="session-copy">
@@ -24,13 +16,11 @@
         </div>
         <span id="session-state" class="state-dot" aria-label="Waiting for a stream"></span>
       </div>
-      <p id="destination-status" class="route">Subtitles and cue capture stay in this extension. Migaku handles word lookup and cards.</p>
     </section>
 
     <section id="picker" class="track-picker" aria-labelledby="subtitle-heading" hidden>
       <div class="section-heading">
         <div>
-          <p class="section-kicker">YOUR VIDEO</p>
           <h2 id="subtitle-heading">Subtitles</h2>
         </div>
         <span id="track-count" class="count-pill" aria-live="polite"></span>
@@ -54,6 +44,56 @@
         <select id="secondary-track" autocomplete="off"></select>
       </div>
 
+      <details class="source-tools" id="subtitle-sources">
+        <summary>Find or upload subtitles</summary>
+        <div class="source-content">
+          <label for="subtitle-search-title">Search title</label>
+          <input id="subtitle-search-title" type="text" autocomplete="off" spellcheck="false">
+          <label for="subdl-languages">SubDL languages</label>
+          <select id="subdl-languages">
+            <option value="">All available languages</option>
+            <option value="ja">Japanese</option>
+            <option value="zh">Chinese</option>
+            <option value="fr">French</option>
+            <option value="en">English</option>
+            <option value="de,es,it,ko,pt,ru,ar,id,vi">Other common languages</option>
+          </select>
+          <div class="source-actions">
+            <button id="search-jimaku" type="button">Search Jimaku · Japanese</button>
+            <button id="search-subdl" type="button">Search SubDL</button>
+          </div>
+          <label class="upload-label" for="subtitle-upload">Add a subtitle file</label>
+          <select id="upload-language" aria-label="Uploaded subtitle language">
+            <option value="ja">Japanese</option>
+            <option value="zh">Chinese</option>
+            <option value="fr">French</option>
+            <option value="en">English</option>
+            <option value="de">German</option>
+            <option value="es">Spanish</option>
+            <option value="it">Italian</option>
+            <option value="ko">Korean</option>
+            <option value="pt">Portuguese</option>
+            <option value="ru">Russian</option>
+            <option value="ar">Arabic</option>
+            <option value="id">Indonesian</option>
+            <option value="vi">Vietnamese</option>
+            <option value="und">Other / unknown</option>
+          </select>
+          <input id="subtitle-upload" type="file" accept=".srt,.vtt,.ass,.ssa,text/plain,text/vtt">
+          <p id="source-status" role="status" aria-live="polite"></p>
+          <div id="provider-results" class="provider-results" aria-label="Subtitle search results"></div>
+          <details class="provider-keys">
+            <summary>Provider API keys</summary>
+            <label for="jimaku-key">Jimaku API key</label>
+            <input id="jimaku-key" type="password" autocomplete="off" spellcheck="false">
+            <label for="subdl-key">SubDL API key</label>
+            <input id="subdl-key" type="password" autocomplete="off" spellcheck="false">
+            <button id="save-provider-keys" class="secondary-action" type="button">Save keys in this browser</button>
+            <small>Keys stay in this browser profile and are never included in the extension files.</small>
+          </details>
+        </div>
+      </details>
+
       <button id="load" class="primary-action" type="button">Start learning</button>
       <button id="quick-restore" class="secondary-action" type="button" hidden>Quick restore last session</button>
       <p id="cues" class="cue-status" aria-live="polite"></p>
@@ -62,6 +102,7 @@
     <details class="advanced">
       <summary>Connection details</summary>
       <div class="advanced-content">
+        <p class="technical-note">Stremio plays the stream. This extension loads selected subtitles and cue capture. Migaku handles word lookup and cards.</p>
         <p id="media-format" class="technical-note" hidden></p>
         <div id="standalone-settings">
           <p id="capture-status" class="technical-note">Audio capture begins when you start a session. Video remains in Stremio.</p>
@@ -70,7 +111,6 @@
       </div>
     </details>
 
-    <footer class="attribution">Independent Stremio extension for Migaku learning.</footer>
   </main>
   <script type="module" src="popup.js"></script>
 </body>
