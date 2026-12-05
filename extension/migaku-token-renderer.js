@@ -25,6 +25,7 @@ function renderToken(document, enhanced, lang) {
 
   const terms = termsOf(data);
   const firstTerm = terms[0] || {};
+  const language = String(lang || '').toLowerCase().replace('_', '-');
   const term = terms.map((item) => item?.term || '').filter(Boolean).join(',');
   const reading = terms.map((item) => item?.reading || '').filter(Boolean).join(',');
   const partsOfSpeech = terms.map((item) => item?.pos || '').filter(Boolean).join(',');
@@ -48,11 +49,16 @@ function renderToken(document, enhanced, lang) {
   }
   if (data.forceReading === true) token.classList.add('-mgk-force-show-reading');
   if (data.unrecognized === true) token.classList.add('-mgk-blacklisted');
+  const pitchValue = Array.isArray(firstTerm.pitches) ? firstTerm.pitches[0] : firstTerm.pitches;
+  if (language.startsWith('ja') && typeof pitchValue === 'string' && pitchValue) {
+    setIfPresent(token, 'data-mgk-pitch', pitchValue.replace(/[0-9]/g, ''));
+  }
 
-  const isMandarin = lang === 'zh' || lang === 'cmn' || lang === 'zh-CN' || lang === 'zh-TW';
-  const isCantonese = lang === 'yue' || lang === 'zh-yue';
+  const languageBase = String(lang || '').toLowerCase().replace(/_/g, '-').split('-')[0];
+  const isMandarin = languageBase === 'zh' || languageBase === 'cmn';
+  const isCantonese = languageBase === 'yue';
   const ruby = document.createElement('ruby');
-  addClasses(ruby, ['migaku-ruby', isMandarin || isCantonese ? '-mgk-cn-ruby' : '', '-mgk-content']);
+  addClasses(ruby, ['migaku-ruby', isMandarin || isCantonese ? '-mgk-cn-ruby' : '']);
   const readingText = firstTerm.surfaceReading || firstTerm.reading || '';
   if (readingText) {
     const readingContainer = document.createElement('span');
@@ -68,10 +74,29 @@ function renderToken(document, enhanced, lang) {
   } else {
     token.classList.add('-mgk-no-readings');
   }
+  const content = document.createElement('span');
+  content.classList.add('migaku-fragment', '-mgk-content');
   const surfaceContainer = document.createElement('span');
-  addClasses(surfaceContainer, ['migaku-surface', '-mgk-fragment', isMandarin || isCantonese ? '-mgk-cn-fragment' : '']);
-  surfaceContainer.textContent = surface;
-  ruby.append(surfaceContainer);
+  addClasses(surfaceContainer, ['migaku-surface', isMandarin || isCantonese ? '-mgk-cn-fragment' : '']);
+  const numberedReading = String(firstTerm.reading || '').trim().split(/\s+/).filter(Boolean);
+  const characters = [...surface];
+  const toneNumbers = languageBase === 'zh' && numberedReading.length === characters.length
+    ? numberedReading.map((syllable) => /[1-5]$/.test(syllable) ? syllable.slice(-1) : '') : [];
+  if (toneNumbers.length && toneNumbers.every(Boolean)) {
+    characters.forEach((character, index) => {
+      const char = document.createElement('span');
+      char.setAttribute('data-mgk-mandarin-tone', toneNumbers[index]);
+      char.textContent = character;
+      surfaceContainer.append(char);
+    });
+  } else surfaceContainer.textContent = surface;
+  content.append(surfaceContainer);
+  const spacer = document.createElement('span');
+  spacer.classList.add('migaku-spacer');
+  spacer.setAttribute('aria-hidden', 'true');
+  spacer.textContent = '\u200b';
+  content.append(spacer);
+  ruby.append(content);
   token.append(ruby);
   return token;
 }

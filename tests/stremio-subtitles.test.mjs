@@ -44,7 +44,7 @@ test('reads Stremio stream and tracks from DOM React props outside the root fibe
     selectedSubtitlesTrackId: 'fr',
   };
   const player = { '__reactProps$player': playerProps };
-  const playerRoot = { querySelector: () => ({ textContent: String.fromCharCode(40, 8203, 41) + 'Sintel' }) };
+  const playerRoot = { querySelector: () => ({ textContent: String.fromCharCode(40, 8203, 41) + 'Example Film' }) };
   globalThis.document = {
     body: { querySelectorAll: () => [player] },
     title: 'Stremio - Freedom to Stream',
@@ -53,7 +53,7 @@ test('reads Stremio stream and tracks from DOM React props outside the root fibe
   };
   try {
     const result = inspectStremioPage();
-    assert.equal(result.title, 'Sintel');
+    assert.equal(result.title, 'Example Film');
     assert.equal(result.mediaFormat, 'mkv');
     assert.equal(result.mediaSourceUrl, 'https://stream.example/sintel.mkv');
     assert.equal(result.mediaSourceOrigin, 'https://stream.example/*');
@@ -112,7 +112,7 @@ test('detects WebVTT by contents when the subtitle URL has no extension', () => 
 });
 
 test('detects timed ASS subtitles and keeps their format', () => {
-  const text = '[Script Info]\nTitle: Sintel French\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:02.00,0:00:03.00,Default,,0,0,0,,Bonjour';
+  const text = '[Script Info]\nTitle: Example Film French\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:02.00,0:00:03.00,Default,,0,0,0,,Bonjour';
   const file = prepareSubtitleFile({ text, url: 'https://subtitles.example/sintel.ass', language: 'fr' });
   assert.equal(file.name, 'stremio-fr.ass');
   assert.equal(file.extension, 'ass');
@@ -193,6 +193,24 @@ test('requests only the selected subtitle host and fetches without cookies', asy
   assert.equal(requestOptions.credentials, 'omit');
   assert.equal(requestOptions.redirect, 'error');
   assert.match(result.text, /Scales!/);
+});
+
+test('uses in-memory subtitle text without requesting host access or fetching an empty URL', async () => {
+  let permissionRequests = 0;
+  let fetchCalls = 0;
+  const result = await fetchSelectedSubtitle({
+    url: '',
+    format: 'vtt',
+    virtualText: 'WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nBonjour.',
+  }, { async request() { permissionRequests += 1; return true; } }, async () => {
+    fetchCalls += 1;
+    throw new Error('virtual subtitle must not fetch');
+  });
+  assert.equal(result.contentType, 'text/vtt');
+  assert.equal(result.url, '');
+  assert.match(result.text, /Bonjour/);
+  assert.equal(permissionRequests, 0);
+  assert.equal(fetchCalls, 0);
 });
 
 test('fetches target and secondary tracks concurrently while preserving their order', async () => {

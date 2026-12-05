@@ -21,33 +21,50 @@ class FakeElement {
 
 const fakeDocument = { createElement: (tagName) => new FakeElement(tagName) };
 
-test('renders Migaku token data as sentence, token and ruby/readings DOM', () => {
+test('maps Migaku Japanese pitch metadata without deriving pitch', () => {
   const result = renderMigakuEnhancedTokens([{
-    tokenData: {
-      surface: '崇拜',
-      terms: [{ term: '崇拜', reading: 'chong2 bai4', surfaceReading: 'chóng bài', pos: 'v.' }],
-    },
-    wordInfo: { knownStatus: 'UNKNOWN', secondary: 'example', tracked: true, hasCard: true },
-    frequency: 1200,
-    force: { recommended: true },
-  }], { document: fakeDocument, lang: 'zh' });
+    tokenData: { surface: '猫猫', terms: [{ term: '猫猫', reading: 'mao1 mao1', surfaceReading: 'マオマオ', pitches: ['n3'] }] },
+    wordInfo: { knownStatus: 'UNKNOWN', hasCard: false },
+  }], { document: fakeDocument, lang: 'ja' });
+  assert.equal(result.children[0].getAttribute('data-mgk-pitch'), 'n');
+  assert.equal(result.textContent, '(マオマオ)猫猫\u200b');
+});
 
-  assert.deepEqual([...result.classes], ['migaku-sentence-group', 'migaku-sentence', 'notranslate']);
-  const token = result.children[0];
-  assert.equal(token.tagName, 'span');
-  assert.ok(token.classes.has('migaku-token'));
-  assert.ok(token.classes.has('-mgk-has-card'));
-  assert.ok(token.classes.has('-mgk-recommended'));
-  assert.equal(token.getAttribute('data-mgk-known-status'), 'UNKNOWN');
-  assert.equal(token.getAttribute('data-mgk-term'), '崇拜');
-  assert.equal(token.getAttribute('data-mgk-term-reading'), 'chong2 bai4');
-  assert.equal(token.getAttribute('data-mgk-surface-reading'), 'chóng bài');
-  assert.equal(token.getAttribute('data-mgk-freq'), '1200');
-  const ruby = token.children[0];
-  assert.ok(ruby.classes.has('migaku-ruby'));
-  assert.ok(ruby.classes.has('-mgk-cn-ruby'));
-  assert.equal(ruby.children[0].children[1].textContent, 'chóng bài');
-  assert.equal(ruby.children[1].textContent, '崇拜');
+test('keeps Migaku Japanese pitch metadata for regional language tags', () => {
+  const result = renderMigakuEnhancedTokens([{
+    tokenData: { surface: '猫', terms: [{ term: '猫', pitches: ['a2'] }] },
+    wordInfo: { knownStatus: 'UNKNOWN' },
+  }], { document: fakeDocument, lang: 'ja-JP' });
+  assert.equal(result.children[0].getAttribute('data-mgk-pitch'), 'a');
+});
+
+test('maps Migaku Mandarin numbered readings to tone attrs only when character counts align', () => {
+  const result = renderMigakuEnhancedTokens([{
+    tokenData: { surface: '你可能会', terms: [{ term: '你可能会', reading: 'ni3 ke3 neng2 hui4', surfaceReading: 'nǐ kě néng huì' }] },
+    wordInfo: { knownStatus: 'UNKNOWN' },
+  }], { document: fakeDocument, lang: 'zh' });
+  const surface = result.children[0].children[0].children.at(-1).children[0];
+  assert.ok(result.children[0].children[0].classes.has('migaku-ruby'));
+  assert.ok(result.children[0].children[0].children.at(-1).classes.has('-mgk-content'));
+  assert.ok(!result.children[0].children[0].classes.has('-mgk-content'), 'one Migaku content wrapper prevents duplicate underlines');
+  assert.deepEqual(surface.children.map((char) => char.getAttribute('data-mgk-mandarin-tone')), ['3', '3', '2', '4']);
+  assert.equal(result.textContent, '(nǐ kě néng huì)你可能会\u200b');
+
+  const ambiguous = renderMigakuEnhancedTokens([{
+    tokenData: { surface: '重庆', terms: [{ term: '重庆', reading: 'chong2 qing4 bei3' }] },
+    wordInfo: { knownStatus: 'UNKNOWN' },
+  }], { document: fakeDocument, lang: 'zh' });
+  assert.equal(ambiguous.children[0].children[0].children.at(-1).children[0].children.length, 0);
+  assert.equal(ambiguous.textContent, '(chong2 qing4 bei3)重庆\u200b');
+});
+
+test('maps Migaku Mandarin tones for region-tagged Chinese without deriving readings', () => {
+  const result = renderMigakuEnhancedTokens([{
+    tokenData: { surface: '你好', terms: [{ term: '你好', reading: 'ni3 hao3' }] },
+    wordInfo: { knownStatus: 'UNKNOWN' },
+  }], { document: fakeDocument, lang: 'zh-CN' });
+  const surface = result.children[0].children[0].children.at(-1).children[0];
+  assert.deepEqual(surface.children.map((char) => char.getAttribute('data-mgk-mandarin-tone')), ['3', '3']);
 });
 
 test('does not invent tokenization, status, frequency, or recommendation metadata', () => {
@@ -72,7 +89,7 @@ test('preserves Migaku recommendation for one high-frequency unknown token', () 
     wordInfo: { knownStatus: 'UNKNOWN', hasCard: false },
     frequency: 12,
     force: { recommended: true },
-  }], { document: fakeDocument, lang: 'zh' });
+  }], { document: fakeDocument, lang: 'fr' });
 
   assert.equal(result.children.length, 1);
   assert.equal(result.children[0].getAttribute('data-mgk-known-status'), 'UNKNOWN');

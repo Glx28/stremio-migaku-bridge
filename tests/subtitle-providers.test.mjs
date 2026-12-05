@@ -17,14 +17,14 @@ test('Jimaku search returns only supported subtitle files and requires explicit 
   const calls = [];
   const fetcher = async (url, options) => {
     calls.push({ url: new URL(url), options });
-    if (new URL(url).pathname.endsWith('/entries/search')) return json([{ id: 42, english_name: 'Ne Zha' }]);
+    if (new URL(url).pathname.endsWith('/entries/search')) return json([{ id: 42, english_name: 'Example Series' }]);
     return json([
       { name: 'Ne.Zha.ja.ass', url: '/files/ne-zha.ass' },
       { name: 'archive.zip', url: '/files/archive.zip' },
       { name: 'captions.vtt', url: 'http://bad.example/caption.vtt' },
     ]);
   };
-  const results = await searchJimakuSubtitles({ query: 'Ne Zha', apiKey: 'test-key', episode: 2, fetcher });
+  const results = await searchJimakuSubtitles({ query: 'Example Series', apiKey: 'test-key', episode: 2, fetcher });
   assert.equal(results.length, 1);
   assert.equal(results[0].provider, 'Jimaku');
   assert.equal(results[0].language, 'ja');
@@ -35,7 +35,7 @@ test('Jimaku search returns only supported subtitle files and requires explicit 
   assert.equal(calls[1].url.searchParams.get('episode'), '2');
   assert.equal(calls.some(({ options }) => options.credentials !== 'omit'), false);
   await assert.rejects(searchJimakuSubtitles({ query: '', apiKey: 'test-key', fetcher }), /Enter a title/);
-  await assert.rejects(searchJimakuSubtitles({ query: 'Ne Zha', apiKey: '', fetcher }), /API key/);
+  await assert.rejects(searchJimakuSubtitles({ query: 'Example Series', apiKey: '', fetcher }), /API key/);
 });
 
 test('Jimaku no-match and rate-limit states are handled without leaking response details', async () => {
@@ -50,9 +50,9 @@ test('Jimaku no-match and rate-limit states are handled without leaking response
 test('SubDL uses bearer auth, supports language and episode filters, and expands unpacked files', async () => {
   let request;
   const results = await searchSubdlSubtitles({
-    query: 'Ne Zha 2', apiKey: 'test-key', languages: 'zh,en', type: 'movie', fetcher: async (url, options) => {
+    query: 'Example Film', apiKey: 'test-key', languages: 'zh,en', type: 'movie', fetcher: async (url, options) => {
       request = { url: new URL(url), options };
-      return json({ results: [{ name: 'Ne Zha 2' }], subtitles: [{
+      return json({ results: [{ name: 'Example Film' }], subtitles: [{
         language: 'Chinese', release_name: 'BluRay',
         unpack_files: [{ file_name: 'zh.ass', format: 'ass', url: '/subtitle/12/file1', lang: 'zh' }],
       }] });

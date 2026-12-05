@@ -81,6 +81,12 @@ export async function pageCreateCard(card) {
   if (location.origin !== 'https://study.migaku.com') {
     throw new Error('Migaku Memory did not open on its official site.');
   }
+  const path = String(location.pathname || '').replace(/\/+$/, '') || '/';
+  const passwordField = document.querySelector?.('input[type="password"]');
+  if (/^\/login(?:\/|$)/i.test(path)
+    || (passwordField && /\b(?:log|sign)\s*in\b/i.test(document.body?.innerText || ''))) {
+    throw new Error('Sign in to Migaku Memory in this browser profile, then retry card creation.');
+  }
   if (document.title !== 'Migaku Memory') {
     throw new Error('Migaku Memory is not ready or this profile is not signed in.');
   }
@@ -162,6 +168,14 @@ export async function pageCreateCard(card) {
   };
 }
 
+function isMigakuMemoryLoginPage() {
+  if (location.origin !== 'https://study.migaku.com') return false;
+  const path = String(location.pathname || '').replace(/\/+$/, '') || '/';
+  if (/^\/login(?:\/|$)/i.test(path)) return true;
+  const passwordField = document.querySelector?.('input[type="password"]');
+  return Boolean(passwordField && /\b(?:log|sign)\s*in\b/i.test(document.body?.innerText || ''));
+}
+
 async function waitForTabLoad(tabs, tabId) {
   const current = await tabs.get(tabId);
   if (current.status === 'complete') return;
@@ -232,7 +246,7 @@ async function verifyPersistedCard(tabs, scripting, tabId, card, beforeCards) {
   }
 }
 
-export async function createMigakuCard(card, browser = chrome) {
+export async function createMigakuCard(card, browser = chrome, options = {}) {
   if (!card?.targetWord || !card?.sentence || !card?.media?.audio?.base64 || !card?.media?.image?.base64) {
     throw new Error('The selected word, exact sentence, cue audio, and screenshot are all required.');
   }
@@ -244,16 +258,25 @@ export async function createMigakuCard(card, browser = chrome) {
 
   const matching = await tabs.query({ url: `${MIGAKU_MEMORY_URL}*` });
   let tab = matching.find((candidate) => candidate.url?.startsWith(MIGAKU_MEMORY_URL));
-  if (tab?.id != null) {
+  const focusMigaku = options.focusMigakuAfterCardCreation === true;
+  if (tab?.id == null) {
+    tab = await tabs.create({ url: MIGAKU_MEMORY_URL, active: focusMigaku });
+  } else if (focusMigaku) {
     tab = await tabs.update(tab.id, { active: true });
-  } else {
-    tab = await tabs.create({ url: MIGAKU_MEMORY_URL, active: true });
   }
   if (tab?.id == null) throw new Error('Could not open Migaku Memory in this Chrome profile.');
-  if (Number.isInteger(tab.windowId) && browser.windows?.update) {
+  if (focusMigaku && Number.isInteger(tab.windowId) && browser.windows?.update) {
     try { await browser.windows.update(tab.windowId, { focused: true }); } catch { /* Some mobile browsers do not expose desktop window focus. */ }
   }
   await waitForTabLoad(tabs, tab.id);
+  const loginResults = await scripting.executeScript({
+    target: { tabId: tab.id },
+    world: 'MAIN',
+    func: isMigakuMemoryLoginPage,
+  });
+  if (loginResults?.[0]?.result === true) {
+    throw new Error('Sign in to Migaku Memory in this browser profile, then retry card creation.');
+  }
   await waitForMigakuMemoryApp(scripting, tab.id);
 
   let beforeCards;

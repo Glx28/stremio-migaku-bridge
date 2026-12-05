@@ -89,7 +89,7 @@ try {
         await send('Profiler.setSamplingInterval', { interval: 1000 }, sessionId).catch(() => {});
         await send('Profiler.start', {}, sessionId).catch(() => {});
         const observer = `(() => {
-          const state = { longTasks: [], totalLongTasks: 0, visibleRafOver50ms: 0, hiddenRafFrames: 0, lastFrame: 0, visibilityAtStart: document.visibilityState, observer: null, raf: 0, scrollTimer: 0, list: null, savedScrollTop: 0 };
+          const state = { longTasks: [], totalLongTasks: 0, visibleRafOver50ms: 0, hiddenRafFrames: 0, lastFrame: 0, visibilityAtStart: document.visibilityState, observer: null, raf: 0, scrollTimer: 0, parseTimer: 0, list: null, savedScrollTop: 0, visibleParseSamples: [] };
           if (typeof PerformanceObserver === 'function') {
             try { state.observer = new PerformanceObserver(list => { const entries = list.getEntries(); state.totalLongTasks += entries.length; state.longTasks.push(...entries.map(e => e.duration)); if (state.longTasks.length > 500) state.longTasks.splice(0, state.longTasks.length - 500); }); state.observer.observe({ type: 'longtask' }); } catch {}
           }
@@ -105,6 +105,21 @@ try {
             state.list = document.querySelector('#stremio-migaku-cue-browser .smb-list');
             if (state.list) {
               state.savedScrollTop = state.list.scrollTop;
+              const sampleVisibleParseCoverage = () => {
+                const bounds = state.list.getBoundingClientRect();
+                const visible = [...state.list.querySelectorAll('.smb-card')].filter(card => {
+                  const rect = card.getBoundingClientRect();
+                  return rect.bottom > bounds.top && rect.top < bounds.bottom;
+                }).map(card => card.querySelector('.smb-target')).filter(Boolean);
+                const parsed = visible.filter(target =>
+                  (target.classList.contains('-mgk-parsed-sentence') || target.classList.contains('-mgk-parsed-group'))
+                  && target.querySelector('.migaku-token[data-mgk-known-status]'));
+                state.visibleParseSamples.push({ timeMs: Math.round(performance.now()), visible: visible.length,
+                  parsed: parsed.length, unparsed: visible.length - parsed.length, scrollTop: Math.round(state.list.scrollTop) });
+                if (state.visibleParseSamples.length > 400) state.visibleParseSamples.shift();
+              };
+              sampleVisibleParseCoverage();
+              state.parseTimer = setInterval(sampleVisibleParseCoverage, 100);
               let direction = 1;
               state.scrollTimer = setInterval(() => {
                 const max = Math.max(0, state.list.scrollHeight - state.list.clientHeight);
@@ -124,7 +139,7 @@ try {
         const domAfter = await send('Memory.getDOMCounters', {}, sessionId).catch(() => null);
         const profile = await send('Profiler.stop', {}, sessionId).catch(() => ({}));
         const audit = await send('Runtime.evaluate', {
-          expression: `(() => { const s = globalThis.__smbPerfAudit; if (!s) return null; s.observer?.disconnect(); cancelAnimationFrame(s.raf); clearInterval(s.scrollTimer); if (s.list) s.list.scrollTop = s.savedScrollTop; const videos = [...document.querySelectorAll('video')].slice(0, 4).map(v => ({ paused: v.paused, readyState: v.readyState, audioDecodedBytes: v.webkitAudioDecodedByteCount ?? null, videoDecodedBytes: v.webkitVideoDecodedByteCount ?? null })); delete globalThis.__smbPerfAudit; const values = [...s.longTasks].sort((a,b) => a-b); return { visibilityAtStart: s.visibilityAtStart, visibilityAtEnd: document.visibilityState, longTaskCount: s.totalLongTasks, maxLongTaskMs: values.at(-1) ?? 0, p95LongTaskMs: values.length ? values[Math.ceil(values.length * .95)-1] : 0, longestLongTasksMs: values.slice(-5).reverse(), visibleRafFramesOver50ms: s.visibleRafOver50ms, hiddenRafFrames: s.hiddenRafFrames, videos }; })()`,
+          expression: `(() => { const s = globalThis.__smbPerfAudit; if (!s) return null; s.observer?.disconnect(); cancelAnimationFrame(s.raf); clearInterval(s.scrollTimer); clearInterval(s.parseTimer); if (s.list) s.list.scrollTop = s.savedScrollTop; const samples=s.visibleParseSamples||[]; const maxUnparsed=Math.max(0,...samples.map(x=>x.unparsed)); const minRatio=samples.filter(x=>x.visible).reduce((min,x)=>Math.min(min,x.parsed/x.visible),1); const videos = [...document.querySelectorAll('video')].slice(0, 4).map(v => ({ paused: v.paused, readyState: v.readyState, audioDecodedBytes: v.webkitAudioDecodedByteCount ?? null, videoDecodedBytes: v.webkitVideoDecodedByteCount ?? null })); delete globalThis.__smbPerfAudit; const values = [...s.longTasks].sort((a,b) => a-b); return { visibilityAtStart: s.visibilityAtStart, visibilityAtEnd: document.visibilityState, longTaskCount: s.totalLongTasks, maxLongTaskMs: values.at(-1) ?? 0, p95LongTaskMs: values.length ? values[Math.ceil(values.length * .95)-1] : 0, longestLongTasksMs: values.slice(-5).reverse(), visibleRafFramesOver50ms: s.visibleRafOver50ms, hiddenRafFrames: s.hiddenRafFrames, scrollParseCoverage: samples.length ? { sampleCount:samples.length, visibleRowsPeak:Math.max(...samples.map(x=>x.visible)), visibleUnparsedPeak:maxUnparsed, minimumParsedRatio:Number(minRatio.toFixed(3)), unparsedSamples:samples.filter(x=>x.unparsed>0).length, last:samples.at(-1) } : null, videos }; })()`,
           returnByValue: true,
         }, sessionId).catch(() => ({}));
         const nodes = new Map((profile.profile?.nodes || []).map((node) => [node.id, node.callFrame]));
@@ -168,6 +183,7 @@ try {
           visibility: `${audit.result?.value?.visibilityAtStart || 'unknown'} → ${audit.result?.value?.visibilityAtEnd || 'unknown'}`,
           visibleRafFramesOver50ms: audit.result?.value?.visibleRafFramesOver50ms ?? null,
           hiddenRafFrames: audit.result?.value?.hiddenRafFrames ?? null,
+          scrollParseCoverage: audit.result?.value?.scrollParseCoverage ?? null,
           videos: audit.result?.value?.videos || [],
           topSampledFunctions: [...samples].sort((a, b) => b[1] - a[1]).slice(0, 20)
             .map(([name, samples]) => ({ name, samples })),
@@ -175,7 +191,7 @@ try {
         });
       } finally {
         if (observerStarted) await send('Runtime.evaluate', {
-          expression: 'globalThis.__smbPerfAudit?.observer?.disconnect(); if (globalThis.__smbPerfAudit) { cancelAnimationFrame(globalThis.__smbPerfAudit.raf); clearInterval(globalThis.__smbPerfAudit.scrollTimer); if (globalThis.__smbPerfAudit.list) globalThis.__smbPerfAudit.list.scrollTop = globalThis.__smbPerfAudit.savedScrollTop; } delete globalThis.__smbPerfAudit',
+          expression: 'globalThis.__smbPerfAudit?.observer?.disconnect(); if (globalThis.__smbPerfAudit) { cancelAnimationFrame(globalThis.__smbPerfAudit.raf); clearInterval(globalThis.__smbPerfAudit.scrollTimer); clearInterval(globalThis.__smbPerfAudit.parseTimer); if (globalThis.__smbPerfAudit.list) globalThis.__smbPerfAudit.list.scrollTop = globalThis.__smbPerfAudit.savedScrollTop; } delete globalThis.__smbPerfAudit',
         }, sessionId).catch(() => {});
         await send('Target.detachFromTarget', { sessionId }).catch(() => {});
       }

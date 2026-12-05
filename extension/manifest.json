@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Stremio Migaku Bridge",
-  "version": "0.0.4",
+  "version": "0.0.5",
   "description": "Browse Stremio subtitles and create Migaku sentence cards.",
   "icons": {
     "16": "icons/icon-16.png",
@@ -18,7 +18,8 @@
   ],
   "host_permissions": [
     "https://web.stremio.com/*",
-    "https://study.migaku.com/*"
+    "https://study.migaku.com/*",
+    "https://www.crunchyroll.com/*"
   ],
   "optional_host_permissions": [
     "http://*/*",
@@ -31,7 +32,8 @@
   "content_scripts": [
     {
       "matches": [
-        "https://web.stremio.com/*"
+        "https://web.stremio.com/*",
+        "https://www.crunchyroll.com/watch/*"
       ],
       "js": [
         "content-bridge.js"

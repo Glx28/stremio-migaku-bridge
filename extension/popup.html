@@ -58,6 +58,11 @@
             <option value="en">English</option>
             <option value="de,es,it,ko,pt,ru,ar,id,vi">Other common languages</option>
           </select>
+          <div id="provider-readiness" class="provider-readiness" role="status" aria-live="polite">
+            <span data-provider-status="jimaku">Jimaku · API not configured</span>
+            <span data-provider-status="subdl">SubDL · API not configured</span>
+          </div>
+          <p class="provider-help">Search results can be assigned as the learning subtitle or the second subtitle.</p>
           <div class="source-actions">
             <button id="search-jimaku" type="button">Search Jimaku · Japanese</button>
             <button id="search-subdl" type="button">Search SubDL</button>
@@ -98,6 +103,17 @@
       <button id="quick-restore" class="secondary-action" type="button" hidden>Quick restore last session</button>
       <p id="cues" class="cue-status" aria-live="polite"></p>
     </section>
+
+    <details class="advanced" id="card-creation-settings">
+      <summary>Card creation</summary>
+      <div class="advanced-content">
+        <label class="setting-toggle" for="focus-migaku-after-card-creation">
+          <input id="focus-migaku-after-card-creation" type="checkbox">
+          <span>Focus Migaku after card creation</span>
+        </label>
+        <p class="technical-note">Off by default. Turn on to switch to Migaku after the card is saved.</p>
+      </div>
+    </details>
 
     <details class="advanced">
       <summary>Connection details</summary>

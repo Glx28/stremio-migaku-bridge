@@ -30,6 +30,9 @@ test('reinjecting the capture bridge replaces its listener without redeclaration
   }
   const context = {
     document,
+    location: { hostname: 'example.test', pathname: '/' },
+    setInterval: () => 1,
+    clearInterval: () => {},
     CustomEvent,
     chrome: { runtime: { id: 'test', sendMessage: async (message) => {
       sent.push(message);
@@ -56,4 +59,46 @@ test('reinjecting the capture bridge replaces its listener without redeclaration
   assert.equal(sent.length, 1);
   assert.equal(sent[0].freshContext, true);
   assert.deepEqual(results, [{ requestId, ok: true }]);
+});
+
+test('removes all stale Crunchyroll panels after an SPA episode change', () => {
+  const panels = [];
+  const timers = new Map();
+  let nextTimer = 0;
+  const document = {
+    addEventListener() {},
+    removeEventListener() {},
+    querySelectorAll(selector) { return selector === '#stremio-migaku-cue-browser' ? panels : []; },
+  };
+  const makePanel = (path) => {
+    const panel = {
+      dataset: { smbSourcePagePath: path },
+      removed: false,
+      cleanupCalls: 0,
+      __stremioCleanup() { this.cleanupCalls += 1; },
+      closest() { return null; },
+      remove() { this.removed = true; panels.splice(panels.indexOf(this), 1); },
+    };
+    panels.push(panel);
+    return panel;
+  };
+  const staleA = makePanel('/watch/old');
+  const staleB = makePanel('/watch/old');
+  const location = { hostname: 'www.crunchyroll.com', pathname: '/watch/old' };
+  const context = {
+    document, location,
+    setInterval(callback) { const id = ++nextTimer; timers.set(id, callback); return id; },
+    clearInterval(id) { timers.delete(id); },
+    CustomEvent: class CustomEvent {},
+  };
+
+  vm.runInNewContext(source, context);
+  location.pathname = '/watch/new';
+  const current = makePanel('/watch/new');
+  [...timers.values()][0]();
+
+  assert.deepEqual(panels, [current]);
+  assert.equal(staleA.cleanupCalls, 1);
+  assert.equal(staleB.cleanupCalls, 1);
+  assert.equal(current.removed, false);
 });

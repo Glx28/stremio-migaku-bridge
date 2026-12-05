@@ -1,10 +1,10 @@
 #!/usr/bin/env node
-// Read-only extension inventory for the confirmed Chrome test profile.
+// Read-only extension inventory for a developer-selected Chromium profile.
 const endpoint = String(process.argv[2] || 'http://127.0.0.1:9223').replace(/\/$/, '');
 const { maximizeTestChrome } = await import('./maximize-test-chrome.mjs');
 const targets = await (await fetch(`${endpoint}/json/list`)).json();
 const manager = targets.find((target) => target.type === 'page' && target.url.startsWith('chrome://extensions/'));
-if (!manager) throw new Error('Open chrome://extensions/ in the test profile first.');
+if (!manager) throw new Error('Open chrome://extensions/ in the selected test profile first.');
 await maximizeTestChrome(endpoint, { targetId: manager.id });
 const socket = new WebSocket(manager.webSocketDebuggerUrl);
 await new Promise((resolve, reject) => {

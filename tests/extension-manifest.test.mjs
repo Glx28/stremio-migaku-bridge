@@ -15,9 +15,13 @@ test('manifest uses the popup, saved language preferences, and optional subtitle
   assert.deepEqual(manifest.permissions, ['activeTab', 'scripting', 'storage', 'tabCapture', 'offscreen']);
   assert.deepEqual(manifest.optional_host_permissions, ['http://*/*', 'https://*/*']);
   assert.equal(manifest.optional_permissions, undefined);
-  assert.deepEqual(manifest.host_permissions, ['https://web.stremio.com/*', 'https://study.migaku.com/*']);
+  assert.deepEqual(manifest.host_permissions, [
+    'https://web.stremio.com/*',
+    'https://study.migaku.com/*',
+    'https://www.crunchyroll.com/*',
+  ]);
   assert.deepEqual(manifest.content_scripts, [{
-    matches: ['https://web.stremio.com/*'],
+    matches: ['https://web.stremio.com/*', 'https://www.crunchyroll.com/watch/*'],
     js: ['content-bridge.js'],
     run_at: 'document_idle',
   }]);
@@ -27,7 +31,7 @@ test('manifest uses the popup, saved language preferences, and optional subtitle
 test('shows the click-pointer toolbar state until tab capture is ready', () => {
   assert.match(serviceWorker, /needed:\s*\{\s*'16': 'icons\/action-click-16\.png', '32': 'icons\/action-click-32\.png'\s*\}/);
   assert.match(serviceWorker, /needed: 'Click Stremio Addon Bridge to enable recording'/);
-  assert.match(serviceWorker, /ready: 'Sentence recording ready for this Stremio tab'/);
+  assert.match(serviceWorker, /ready: 'Sentence recording ready for this video'/);
   assert.match(serviceWorker, /chrome\.action\.setIcon\(/);
   assert.match(serviceWorker, /status\.running \? 'ready' : 'needed'/);
   assert.ok(fs.existsSync(path.join(root, 'extension/icons/action-click-16.png')));

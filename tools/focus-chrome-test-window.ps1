@@ -1,4 +1,10 @@
-# Bring the previously confirmed Windows test profile forward without launching or altering a profile.
+param(
+  [Parameter(Mandatory = $true)]
+  [ValidateNotNullOrEmpty()]
+  [string]$ProfilePath
+)
+
+# Bring an explicitly selected Chrome profile forward without launching or altering a profile.
 Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
@@ -10,18 +16,20 @@ public static class BridgeWindowFocus {
 }
 '@
 
+$profilePattern = [regex]::Escape([System.IO.Path]::GetFullPath($ProfilePath).TrimEnd('\\'))
 $process = Get-CimInstance Win32_Process | Where-Object {
-  $_.Name -eq 'chrome.exe' -and $_.CommandLine -match 'StremioMigakuBridge\\PlaywrightProfile' -and $_.CommandLine -notmatch '--type='
+  $_.Name -eq 'chrome.exe' -and $_.CommandLine -match $profilePattern -and $_.CommandLine -notmatch '--type='
 } | Select-Object -First 1
-if (-not $process) { throw 'Confirmed Chrome profile process was not found.' }
+if (-not $process) { throw 'Chrome process for the selected profile was not found.' }
 $window = Get-Process -Id $process.ProcessId
 if (-not $window.MainWindowHandle) { throw 'Confirmed Chrome process has no visible main window.' }
+[BridgeWindowFocus]::ShowWindow($window.MainWindowHandle, 9) | Out-Null
+Start-Sleep -Milliseconds 120
 [BridgeWindowFocus]::ShowWindow($window.MainWindowHandle, 3) | Out-Null
 Start-Sleep -Milliseconds 120
 $focused = [BridgeWindowFocus]::SetForegroundWindow($window.MainWindowHandle)
 Start-Sleep -Milliseconds 120
 [pscustomobject]@{
-  Title = $window.MainWindowTitle
   FocusRequested = $focused
   Foreground = ([BridgeWindowFocus]::GetForegroundWindow() -eq $window.MainWindowHandle)
   Maximized = [BridgeWindowFocus]::IsZoomed($window.MainWindowHandle)

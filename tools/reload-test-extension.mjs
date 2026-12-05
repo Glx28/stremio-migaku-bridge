@@ -9,6 +9,7 @@ for (let index = 2; index < process.argv.length; index += 1) {
 const endpoint = (args.get('cdp') || 'http://127.0.0.1:9223').replace(/\/$/, '');
 const { maximizeTestChrome } = await import('./maximize-test-chrome.mjs');
 const extensionId = String(args.get('extension-id') || '');
+const requestedUrl = String(args.get('target-url') || '');
 if (!/^[a-p]{32}$/.test(extensionId)) throw new Error('Pass the unpacked extension ID with --extension-id.');
 const version = await (await fetch(`${endpoint}/json/version`)).json();
 const browser = new WebSocket(version.webSocketDebuggerUrl);
@@ -54,9 +55,12 @@ const pageSocket = async (urlPrefix) => {
 
 try {
   let targets = await send(browser, 'Target.getTargets');
-  const stremioTarget = (targets.targetInfos || []).find((target) => target.type === 'page'
-    && /https:\/\/web\.stremio\.com\//i.test(target.url));
-  await maximizeTestChrome(endpoint, stremioTarget ? { targetId: stremioTarget.targetId } : {});
+  const testPage = (targets.targetInfos || []).find((target) => target.type === 'page'
+    && (requestedUrl ? target.url.startsWith(requestedUrl)
+      : /https:\/\/(?:web\.stremio\.com|www\.crunchyroll\.com)\//i.test(target.url)));
+  const visiblePageTarget = testPage || (targets.targetInfos || []).find((target) => target.type === 'page'
+    && /^https?:\/\//i.test(target.url));
+  if (visiblePageTarget) await maximizeTestChrome(endpoint, { targetId: visiblePageTarget.targetId });
   targets = await send(browser, 'Target.getTargets');
   if (!(targets.targetInfos || []).some((target) => target.type === 'page' && target.url.startsWith('chrome://extensions/'))) {
     await send(browser, 'Target.createTarget', { url: 'chrome://extensions/' });
@@ -75,15 +79,16 @@ try {
     } else {
       const active = await send(browser, 'Target.getTargets');
       const requestedTargetId = args.get('target-id');
-      const stremio = (active.targetInfos || []).find((target) => target.type === 'page'
+      const activeTestPage = (active.targetInfos || []).find((target) => target.type === 'page'
         && (!requestedTargetId || target.targetId === requestedTargetId)
-        && /https:\/\/web\.stremio\.com\//i.test(target.url));
-      if (!stremio) throw new Error('Bridge reloaded; no Stremio Web page is open to refresh.');
-      const { sessionId } = await send(browser, 'Target.attachToTarget', { targetId: stremio.targetId, flatten: true });
+        && (requestedUrl ? target.url.startsWith(requestedUrl)
+          : /https:\/\/(?:web\.stremio\.com|www\.crunchyroll\.com)\//i.test(target.url)));
+      if (!activeTestPage) throw new Error('Bridge reloaded; no supported Stremio or Crunchyroll test page is open.');
+      const { sessionId } = await send(browser, 'Target.attachToTarget', { targetId: activeTestPage.targetId, flatten: true });
       await send(browser, 'Page.reload', { ignoreCache: false }, sessionId);
       await new Promise((resolve) => setTimeout(resolve, 1200));
       await send(browser, 'Target.detachFromTarget', { sessionId }).catch(() => {});
-      await send(browser, 'Target.activateTarget', { targetId: stremio.targetId });
+      await send(browser, 'Target.activateTarget', { targetId: activeTestPage.targetId });
       process.stdout.write(`${JSON.stringify({ name: state.name, version: state.version, extensionReloaded: true, stremioRefreshed: true })}\n`);
     }
   } finally { manager.close(); }
