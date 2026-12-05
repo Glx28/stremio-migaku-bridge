@@ -26,7 +26,7 @@ class FakeMediaRecorder {
     for (const { listener } of listeners) listener(event);
   }
 
-  start() { this.state = 'recording'; }
+  start(timesliceMs) { this.timesliceMs = timesliceMs; this.state = 'recording'; }
 
   stop() {
     this.state = 'inactive';
@@ -59,6 +59,12 @@ class FakeAudioContext {
 
 test('failed recorder chunks cannot leak into the next cue recording', async () => {
   let onMessage;
+  let blobArrayBufferReads = 0;
+  const originalBlobArrayBuffer = Blob.prototype.arrayBuffer;
+  Blob.prototype.arrayBuffer = function (...args) {
+    blobArrayBufferReads += 1;
+    return originalBlobArrayBuffer.apply(this, args);
+  };
   const audioTrack = { readyState: 'live', stop() {} };
   const stream = {
     getAudioTracks: () => [audioTrack],
@@ -90,6 +96,7 @@ test('failed recorder chunks cannot leak into the next cue recording', async () 
 
     await send({ type: 'offscreen-start-cue-audio', requestId: 'failed' });
     const failedRecorder = FakeMediaRecorder.instances[0];
+    assert.equal(failedRecorder.timesliceMs, 1_000, 'long captures use bounded one-second recorder chunks');
     failedRecorder.failOnStop = true;
     const failed = send({ type: 'offscreen-stop-cue-audio', requestId: 'failed' });
     const failure = await failed;
@@ -97,6 +104,7 @@ test('failed recorder chunks cannot leak into the next cue recording', async () 
 
     await send({ type: 'offscreen-start-cue-audio', requestId: 'next' });
     const nextRecorder = FakeMediaRecorder.instances[1];
+    assert.equal(nextRecorder.timesliceMs, 1_000);
     failedRecorder.dispatch('dataavailable', { data: new Blob(['stale-failed-audio']) });
     nextRecorder.finalChunk = new Blob(['next-cue-audio']);
     const result = await send({ type: 'offscreen-stop-cue-audio', requestId: 'next' });
@@ -104,6 +112,7 @@ test('failed recorder chunks cannot leak into the next cue recording', async () 
     assert.equal(result.ok, true);
     assert.equal(atob(result.base64), 'next-cue-audio');
     assert.equal(result.durationMs, 200);
+    assert.equal(blobArrayBufferReads, 1, 'one Blob read supplies both encoding and decode validation');
 
     FakeMediaRecorder.supportedTypes = new Set(['audio/ogg;codecs=opus']);
     await send({ type: 'offscreen-start-cue-audio', requestId: 'ogg' });
@@ -113,7 +122,9 @@ test('failed recorder chunks cannot leak into the next cue recording', async () 
     assert.equal(oggResult.ok, true);
     assert.equal(oggResult.extension, 'ogg');
     assert.equal(atob(oggResult.base64), 'ogg-cue-audio');
+    assert.equal(blobArrayBufferReads, 2, 'each captured cue reads its Blob once');
   } finally {
+    Blob.prototype.arrayBuffer = originalBlobArrayBuffer;
     delete globalThis.chrome;
     delete globalThis.AudioContext;
     delete globalThis.MediaRecorder;

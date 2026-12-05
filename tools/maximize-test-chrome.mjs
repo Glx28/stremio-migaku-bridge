@@ -34,7 +34,11 @@ export async function maximizeTestChrome(endpoint, { targetId = '', urlPattern =
         && (!urlPattern || item.url.includes(urlPattern)));
     }
     if (!target?.targetId) throw new Error('No Chrome page target found to maximize.');
-    const { windowId } = await send('Browser.getWindowForTarget', { targetId: target.targetId });
+    const { windowId, bounds: currentBounds } = await send('Browser.getWindowForTarget', { targetId: target.targetId });
+    if (currentBounds?.windowState === 'fullscreen' || currentBounds?.windowState === 'minimized') {
+      await send('Browser.setWindowBounds', { windowId, bounds: { windowState: 'normal' } });
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
     await send('Browser.setWindowBounds', { windowId, bounds: { windowState: 'maximized' } });
     const { bounds } = await send('Browser.getWindowForTarget', { targetId: target.targetId });
     if (bounds?.windowState !== 'maximized') throw new Error('Chrome did not confirm maximized window state.');

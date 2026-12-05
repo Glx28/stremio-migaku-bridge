@@ -35,6 +35,32 @@ export function normalizeSubtitleWhitespace(text) {
   return String(text || '').replace(/\s+/g, ' ').trim();
 }
 
+export function removeBracketedSubtitleText(text) {
+  const source = String(text || '');
+  const pairs = new Map([['(', ')'], ['[', ']'], ['（', '）'], ['［', '］'], ['【', '】']]);
+  let output = '';
+  for (let index = 0; index < source.length; index += 1) {
+    const character = source[index];
+    if (!pairs.has(character)) {
+      output += character;
+      continue;
+    }
+    const stack = [pairs.get(character)];
+    let closeIndex = -1;
+    for (let cursor = index + 1; cursor < source.length; cursor += 1) {
+      const nested = source[cursor];
+      if (pairs.has(nested)) stack.push(pairs.get(nested));
+      else if (nested === stack.at(-1)) {
+        stack.pop();
+        if (!stack.length) { closeIndex = cursor; break; }
+      }
+    }
+    if (closeIndex >= 0) index = closeIndex;
+    else output += character;
+  }
+  return normalizeSubtitleWhitespace(output).replace(/\s+([,.;:!?，。！？、])/gu, '$1');
+}
+
 export function prepareNativeMigakuCueNode(element, sentence, language = '') {
   for (const className of [...element.classList]) {
     if (className.startsWith('-mgk-') || className === 'migaku-sentence' || className === 'migaku-sentence-group') {
@@ -51,9 +77,18 @@ export function prepareNativeMigakuCueNode(element, sentence, language = '') {
 }
 
 export function hasNativeMigakuParse(element) {
-  return Boolean(element?.classList?.contains('-mgk-parsed-sentence')
+  return Boolean((element?.classList?.contains('-mgk-parsed-sentence')
+    || element?.classList?.contains('-mgk-parsed-group'))
     && [...(element.querySelectorAll?.('.migaku-token') || [])]
       .some((token) => token.hasAttribute('data-mgk-known-status')));
+}
+
+export function hasMigakuStartedParsing(element) {
+  const markers = ['-mgk-processing', '-mgk-processed', '-mgk-parsed-sentence', '-mgk-parsed-group'];
+  return Boolean(markers.some((marker) => element?.classList?.contains(marker))
+    || element?.hasAttribute?.('data-mgk-ready')
+    || element?.hasAttribute?.('data-mgk-processing')
+    || element?.querySelector?.('.migaku-token'));
 }
 
 export function prepareMigakuSentenceNode(element, sentence, language = '') {
@@ -80,6 +115,20 @@ export function shouldPreparseMigakuCue(cue, currentTimeMs, leadMs = 8000) {
     || !Number.isFinite(leadMs) || leadMs < 0) return false;
   const timeUntilCue = cue.row.start - currentTimeMs;
   return timeUntilCue >= 0 && timeUntilCue <= leadMs;
+}
+
+export function computeMigakuParseLookAheadPx(viewportHeight) {
+  const height = Number.isFinite(viewportHeight) && viewportHeight > 0 ? viewportHeight : 800;
+  return Math.round(Math.min(3200, Math.max(1000, height * 2.5)));
+}
+
+export function computeMigakuParsePrefetchMargins(viewportHeight, direction = 'down') {
+  const height = Number.isFinite(viewportHeight) && viewportHeight > 0 ? viewportHeight : 800;
+  const ahead = Math.round(Math.min(4800, Math.max(1200, height * 3.5)));
+  const behind = Math.round(Math.min(1200, Math.max(240, height * 0.75)));
+  return direction === 'up'
+    ? { top: ahead, bottom: behind }
+    : { top: behind, bottom: ahead };
 }
 
 export function toggleCueBookmarks(bookmarkedCueIds, selectedCueIds) {
@@ -202,7 +251,11 @@ export function chooseSubtitleBrowserLayout({
   };
   const sideVideoArea = fittedArea(Math.max(0, viewportWidth - sideWidth), viewportHeight);
   const bottomVideoArea = fittedArea(viewportWidth, bottomVideoHeight);
-  const automaticOrientation = bottomVideoArea > sideVideoArea * 1.06 ? 'bottom' : 'side';
+  const minUsefulPanelHeight = viewportWidth <= 1100
+    ? Math.min(280, Math.max(240, viewportHeight * 0.46))
+    : Math.min(200, viewportHeight * 0.35);
+  const automaticOrientation = viewportHeight - bottomVideoHeight >= minUsefulPanelHeight
+    && bottomVideoArea > sideVideoArea * 1.06 ? 'bottom' : 'side';
   const orientation = orientationMode === 'vertical' ? 'bottom'
     : orientationMode === 'horizontal' ? 'side' : automaticOrientation;
   const configuredPanelPercent = Number.isFinite(Number(bottomPanelHeightPercent)) && Number(bottomPanelHeightPercent)
@@ -219,9 +272,145 @@ export function chooseSubtitleBrowserLayout({
   return { orientation, sideWidth, bottomHeight, sideVideoArea, bottomVideoArea };
 }
 
+export function computeVideoAdjacentPanelBounds(videoRect, viewport, {
+  minWidth = 280,
+  maxWidth = 500,
+  mediaWidth = 0,
+  mediaHeight = 0,
+} = {}) {
+  const viewportWidth = Number(viewport?.width);
+  const viewportHeight = Number(viewport?.height);
+  const rectLeft = Number(videoRect?.left ?? 0);
+  const rectRight = Number(videoRect?.right);
+  const top = Number(videoRect?.top);
+  const videoBottom = Number(videoRect?.bottom);
+  if (![viewportWidth, viewportHeight, rectLeft, rectRight, top, videoBottom].every(Number.isFinite)
+    || viewportWidth <= 0 || viewportHeight <= 0) return null;
+  const aspect = Number(mediaWidth) > 0 && Number(mediaHeight) > 0
+    ? Number(mediaWidth) / Number(mediaHeight) : 0;
+  const rectWidth = Math.max(0, rectRight - rectLeft);
+  const rectHeight = Math.max(0, videoBottom - top);
+  const containWidth = aspect > 0 && rectHeight > 0
+    ? Math.min(rectWidth, rectHeight * aspect) : rectWidth;
+  const contentLeft = rectLeft + (rectWidth - containWidth) / 2;
+  const contentRight = contentLeft + containWidth;
+  const rightGap = Math.max(0, viewportWidth - contentRight);
+  const leftGap = Math.max(0, contentLeft);
+  const useRight = rightGap >= minWidth || rightGap >= leftGap;
+  const left = useRight ? contentRight : contentLeft - Math.min(maxWidth, leftGap);
+  const width = Math.floor(Math.min(maxWidth, useRight ? rightGap : leftGap));
+  const mobileLandscape = viewportWidth <= 1000 && viewportHeight <= 520;
+  const height = mobileLandscape
+    ? Math.floor(viewportHeight - Math.max(0, top))
+    : Math.floor(Math.min(videoBottom, viewportHeight) - Math.max(0, top));
+  if (width < minWidth || height < 160) return null;
+  return { left: Math.ceil(left), top: Math.max(0, Math.floor(top)), width, height };
+}
+
+export function computeCrunchyrollOverlayBounds(viewport, preferredPanelWidth = 500) {
+  const width = Number(viewport?.width);
+  const height = Number(viewport?.height);
+  if (![width, height, preferredPanelWidth].every(Number.isFinite) || width <= 16 || height < 176) return null;
+  const narrow = width < 920;
+  const requestedWidth = Math.max(280, Math.min(560, preferredPanelWidth));
+  const panelWidth = narrow ? width : Math.min(requestedWidth, width - 640);
+  const panelHeight = Math.floor(Math.max(160, Math.min(narrow ? height * 0.56 : height * 0.72, height - 16)));
+  return {
+    orientation: narrow ? 'bottom' : 'side',
+    left: narrow ? 0 : Math.max(8, width - panelWidth - 8),
+    top: narrow ? Math.max(0, Math.floor(height - panelHeight)) : Math.max(8, Math.floor((height - panelHeight) / 2)),
+    width: panelWidth,
+    height: panelHeight,
+  };
+}
+
+export function computeCrunchyrollFullscreenSplit(viewport, maxPanelWidth = 500) {
+  const width = Number(viewport?.width);
+  const height = Number(viewport?.height);
+  if (![width, height, maxPanelWidth].every(Number.isFinite) || width < 920 || height < 400) return null;
+  const requestedWidth = Math.max(280, Math.min(560, maxPanelWidth));
+  const panelWidth = Math.min(requestedWidth, width - 640);
+  if (panelWidth < 280) return null;
+  return { playerWidth: width - panelWidth, panelLeft: width - panelWidth, panelWidth, height };
+}
+
 export function mountCuePanel(config) {
   // chrome.scripting serializes this function without module scope. Keep every
   // helper used by the injected panel inside the function body.
+  const shouldPreparseMigakuCue = (cue, currentTimeMs, leadMs = 8000) => {
+    if (!cue || !Number.isFinite(cue.row?.start) || !Number.isFinite(currentTimeMs)
+      || !Number.isFinite(leadMs) || leadMs < 0) return false;
+    const timeUntilCue = cue.row.start - currentTimeMs;
+    return timeUntilCue >= 0 && timeUntilCue <= leadMs;
+  };
+  const toggleCueBookmarks = (bookmarkedCueIds, selectedCueIds) => {
+    if (!(bookmarkedCueIds instanceof Set)) throw new TypeError('A bookmark Set is required.');
+    const selected = [...new Set((Array.isArray(selectedCueIds) ? selectedCueIds : [])
+      .filter((id) => typeof id === 'string' && id.length))];
+    if (!selected.length) return { removed: false, count: 0 };
+    const remove = selected.every((id) => bookmarkedCueIds.has(id));
+    for (const id of selected) {
+      if (remove) bookmarkedCueIds.delete(id);
+      else bookmarkedCueIds.add(id);
+    }
+    return { removed: remove, count: selected.length };
+  };
+  const sourceLabel = String(config.sourceLabel || 'Stremio');
+  const adjacentPanelBounds = (videoRect, viewport, mediaSize, preferredPanelWidth = 500) => {
+    const viewportWidth = Number(viewport?.width);
+    const viewportHeight = Number(viewport?.height);
+    const rectLeft = Number(videoRect?.left ?? 0);
+    const rectRight = Number(videoRect?.right);
+    const top = Number(videoRect?.top);
+    const videoBottom = Number(videoRect?.bottom);
+    if (![viewportWidth, viewportHeight, rectLeft, rectRight, top, videoBottom].every(Number.isFinite)
+      || viewportWidth <= 0 || viewportHeight <= 0) return null;
+    const mediaWidth = Number(mediaSize?.width);
+    const mediaHeight = Number(mediaSize?.height);
+    const aspect = mediaWidth > 0 && mediaHeight > 0 ? mediaWidth / mediaHeight : 0;
+    const rectWidth = Math.max(0, rectRight - rectLeft);
+    const rectHeight = Math.max(0, videoBottom - top);
+    const containWidth = aspect > 0 && rectHeight > 0 ? Math.min(rectWidth, rectHeight * aspect) : rectWidth;
+    const contentLeft = rectLeft + (rectWidth - containWidth) / 2;
+    const contentRight = contentLeft + containWidth;
+    const rightGap = Math.max(0, viewportWidth - contentRight);
+    const leftGap = Math.max(0, contentLeft);
+    const useRight = rightGap >= 280 || rightGap >= leftGap;
+    const maxPanelWidth = Math.max(280, Math.min(560, Number(preferredPanelWidth) || 500));
+    const left = useRight ? contentRight : contentLeft - Math.min(maxPanelWidth, leftGap);
+    const width = Math.floor(Math.min(maxPanelWidth, useRight ? rightGap : leftGap));
+    const mobileLandscape = viewportWidth <= 1000 && viewportHeight <= 520;
+    const height = mobileLandscape
+      ? Math.floor(viewportHeight - Math.max(0, top))
+      : Math.floor(Math.min(videoBottom, viewportHeight) - Math.max(0, top));
+    if (width < 280 || height < 160) return null;
+    return { left: Math.ceil(left), top: Math.max(0, Math.floor(top)), width, height };
+  };
+  const crunchyrollOverlayBounds = (viewport, preferredPanelWidth = 500) => {
+    const width = Number(viewport?.width);
+    const height = Number(viewport?.height);
+    if (![width, height, preferredPanelWidth].every(Number.isFinite) || width <= 16 || height < 176) return null;
+    const narrow = width < 920;
+    const requestedWidth = Math.max(280, Math.min(560, preferredPanelWidth));
+    const panelWidth = narrow ? width : Math.min(requestedWidth, width - 640);
+    const panelHeight = Math.floor(Math.max(160, Math.min(narrow ? height * 0.56 : height * 0.72, height - 16)));
+    return {
+      orientation: narrow ? 'bottom' : 'side',
+      left: narrow ? 0 : Math.max(8, width - panelWidth - 8),
+      top: narrow ? Math.max(0, Math.floor(height - panelHeight)) : Math.max(8, Math.floor((height - panelHeight) / 2)),
+      width: panelWidth,
+      height: panelHeight,
+    };
+  };
+  const crunchyrollFullscreenSplit = (viewport, maxPanelWidth = 500) => {
+    const width = Number(viewport?.width);
+    const height = Number(viewport?.height);
+    if (![width, height, maxPanelWidth].every(Number.isFinite) || width < 920 || height < 400) return null;
+    const requestedWidth = Math.max(280, Math.min(560, maxPanelWidth));
+    const panelWidth = Math.min(requestedWidth, width - 640);
+    if (panelWidth < 280) return null;
+    return { playerWidth: width - panelWidth, panelLeft: width - panelWidth, panelWidth, height };
+  };
   const chooseLayout = (bounds) => {
     const viewportWidth = bounds.width;
     const viewportHeight = bounds.height;
@@ -252,7 +441,11 @@ export function mountCuePanel(config) {
     };
     const sideArea = fittedArea(Math.max(0, viewportWidth - sideWidth), viewportHeight);
     const bottomArea = fittedArea(viewportWidth, bottomVideoHeight);
-    const automaticOrientation = bottomArea > sideArea * 1.06 ? 'bottom' : 'side';
+    const minUsefulPanelHeight = viewportWidth <= 1100
+      ? Math.min(280, Math.max(240, viewportHeight * 0.46))
+      : Math.min(200, viewportHeight * 0.35);
+    const automaticOrientation = viewportHeight - bottomVideoHeight >= minUsefulPanelHeight
+      && bottomArea > sideArea * 1.06 ? 'bottom' : 'side';
     const orientation = orientationMode === 'vertical' ? 'bottom'
       : orientationMode === 'horizontal' ? 'side' : automaticOrientation;
     const customBottomHeight = Math.min(
@@ -270,6 +463,36 @@ export function mountCuePanel(config) {
     };
   };
   const normalizeText = (text) => String(text || '').replace(/\s+/g, ' ').trim();
+  const removeBracketedText = (text) => {
+    const source = String(text || '');
+    const pairs = new Map([['(', ')'], ['[', ']'], ['（', '）'], ['［', '］'], ['【', '】']]);
+    let output = '';
+    for (let index = 0; index < source.length; index += 1) {
+      const character = source[index];
+      if (!pairs.has(character)) {
+        output += character;
+        continue;
+      }
+      const stack = [pairs.get(character)];
+      let closeIndex = -1;
+      for (let cursor = index + 1; cursor < source.length; cursor += 1) {
+        const nested = source[cursor];
+        if (pairs.has(nested)) stack.push(pairs.get(nested));
+        else if (nested === stack.at(-1)) {
+          stack.pop();
+          if (!stack.length) { closeIndex = cursor; break; }
+        }
+      }
+      if (closeIndex >= 0) index = closeIndex;
+      else output += character;
+    }
+    return normalizeText(output).replace(/\s+([,.;:!?，。！？、])/gu, '$1');
+  };
+  let stripBracketedSubtitleText = false;
+  const cueText = (text) => stripBracketedSubtitleText ? removeBracketedText(text) : normalizeText(text);
+  const applyBrowserCueFontSize = (target) => {
+    target?.style?.setProperty('font-size', 'var(--smb-target-font-size, 24px)');
+  };
   // This function is injected into the Stremio page by itself. Do not call
   // module-scope helpers here: Chrome serializes only this function body.
   const languageBase = (language) => {
@@ -286,10 +509,18 @@ export function mountCuePanel(config) {
     element.textContent = normalizeText(sentence);
     return element;
   };
-  // Never substitute this addon's subtitle-language inference for Migaku's
-  // active language. Migaku remains the sole parser and language authority.
-  let migakuLanguage = document.getElementById('MigakuShadowDom')
+  // Prefer the explicitly selected primary subtitle language. If the track has
+  // no usable language, fall back to Migaku's active language.
+  // This is language metadata only: all tokenization and word status stay Migaku-owned.
+  const selectedTrackLanguage = String(config.targetLanguage || '').trim();
+  const trackLanguage = /^und(?:-|$)/i.test(selectedTrackLanguage) ? '' : selectedTrackLanguage;
+  const initialMigakuLanguage = document.getElementById('MigakuShadowDom')
     ?.getAttribute('data-mgk-lang-selected') || '';
+  // The user chose the learning subtitle track in the bridge. Its language is
+  // authoritative for these cues; a stale/global Migaku language selection
+  // must not turn Chinese text into Japanese readings (or vice versa).
+  let migakuLanguage = trackLanguage || initialMigakuLanguage;
+  let migakuLanguageSource = trackLanguage ? 'track' : initialMigakuLanguage ? 'migaku' : '';
   let migakuLanguageObserver = null;
   let migakuDiscoveryObserver = null;
   let migakuDiscoveryTimeout = 0;
@@ -311,9 +542,17 @@ export function mountCuePanel(config) {
     element.classList.add('migaku-sentence-group', 'migaku-sentence', 'notranslate');
     return element;
   };
-  const hasNativeMigakuParse = (element) => Boolean(element?.classList?.contains('-mgk-parsed-sentence')
+  const hasNativeMigakuParse = (element) => Boolean((element?.classList?.contains('-mgk-parsed-sentence')
+    || element?.classList?.contains('-mgk-parsed-group'))
     && [...(element.querySelectorAll?.('.migaku-token') || [])]
       .some((token) => token.hasAttribute('data-mgk-known-status')));
+  const hasMigakuStartedParsing = (element) => {
+    const markers = ['-mgk-processing', '-mgk-processed', '-mgk-parsed-sentence', '-mgk-parsed-group'];
+    return Boolean(markers.some((marker) => element?.classList?.contains(marker))
+      || element?.hasAttribute?.('data-mgk-ready')
+      || element?.hasAttribute?.('data-mgk-processing')
+      || element?.querySelector?.('.migaku-token'));
+  };
   const summarizeMigakuDomTokens = (tokens) => {
     const unknownTerms = new Set();
     let tracked = false;
@@ -391,12 +630,12 @@ export function mountCuePanel(config) {
     })
     .filter(({ element, area }) => area > 0 && Number.isFinite(element.currentTime))
     .sort((a, b) => b.area - a.area)[0]?.element;
-  if (!video) return { ok: false, reason: 'No Stremio video is ready.' };
+  if (!video) return { ok: false, reason: `No ${config.sourceLabel || 'Stremio'} video is ready.` };
 
   const rows = Array.isArray(config.rows) ? config.rows : [];
   if (!rows.length) return {
     ok: false,
-    reason: 'Stremio returned no timed target subtitle cues.',
+    reason: `${config.sourceLabel || 'Stremio'} returned no timed target subtitle cues.`,
   };
   const fullscreenRoot = document.fullscreenElement;
   const documentFullscreen = fullscreenRoot === document.documentElement || fullscreenRoot === document.body;
@@ -426,9 +665,12 @@ export function mountCuePanel(config) {
     oldHost.querySelector('#stremio-migaku-cue-browser')?.__stremioCleanup?.();
     oldHost.remove();
   }
+  document.querySelectorAll('#stremio-migaku-subtitle-layer').forEach((layer) => layer.remove());
   document.querySelectorAll('#stremio-migaku-player-toolbar').forEach((toolbar) => toolbar.remove());
-  document.getElementById('stremio-migaku-cue-browser')?.__stremioCleanup?.();
-  document.getElementById('stremio-migaku-cue-browser')?.remove();
+  for (const oldPanel of document.querySelectorAll('#stremio-migaku-cue-browser')) {
+    try { oldPanel.__stremioCleanup?.(); } catch { /* Remove duplicate panel even if an old hook failed. */ }
+    oldPanel.remove();
+  }
   document.querySelectorAll('#stremio-migaku-cue-browser-style').forEach((oldStyle) => oldStyle.remove());
   const migakuRoot = document.getElementById('MigakuShadowDom')?.shadowRoot;
   migakuRoot?.querySelector('#stremio-migaku-cue-browser')?.__stremioCleanup?.();
@@ -438,17 +680,24 @@ export function mountCuePanel(config) {
   clearInterval(window.__stremioMigakuCueTimer);
 
   let injectedViewportMeta = null;
+  let createdViewportMeta = false;
+  let originalViewportMetaContent = null;
   const viewportMeta = document.querySelector('meta[name="viewport"]');
   const screenWidth = Number(window.screen?.width) || 0;
   const screenHeight = Number(window.screen?.height) || 0;
   const phoneScreen = Math.min(screenWidth, screenHeight) <= 560
     && Math.max(screenWidth, screenHeight) <= 1200;
-  if (!viewportMeta && phoneScreen && window.innerWidth > screenWidth * 1.05) {
-    injectedViewportMeta = document.createElement('meta');
-    injectedViewportMeta.name = 'viewport';
+  const viewportHasDeviceWidth = /(?:^|,)\s*width\s*=\s*device-width(?:\s*(?:,|$))/i
+    .test(viewportMeta?.getAttribute('content') || '');
+  if (phoneScreen && window.innerWidth > screenWidth * 1.05 && !viewportHasDeviceWidth) {
+    injectedViewportMeta = viewportMeta || document.createElement('meta');
+    if (viewportMeta) originalViewportMetaContent = viewportMeta.getAttribute('content');
+    else {
+      createdViewportMeta = true;
+      injectedViewportMeta.name = 'viewport';
+      document.head?.append(injectedViewportMeta);
+    }
     injectedViewportMeta.content = 'width=device-width, initial-scale=1';
-    injectedViewportMeta.dataset.stremioMigakuViewport = 'true';
-    document.head?.append(injectedViewportMeta);
   }
 
   const theme = config.theme || {};
@@ -469,7 +718,7 @@ export function mountCuePanel(config) {
   style.id = 'stremio-migaku-cue-browser-style';
   style.textContent = `
     #stremio-migaku-cue-browser{--mg-bg:${colors.bg};--mg-surface:${colors.surface};--mg-surface-active:${colors.surfaceActive};--mg-surface-action:${colors.surfaceAction};--mg-border:${colors.border};--mg-border-active:${colors.borderActive};--mg-violet:${colors.violet};--mg-text:${colors.text};--mg-muted:${colors.muted};--mg-gradient:linear-gradient(180deg,${colors.orange},${colors.pink});position:absolute;z-index:2;inset:0 0 0 auto;width:min(500px,100%);min-width:min(320px,100%);height:100%;display:flex;flex-direction:column;overflow:hidden;color:var(--mg-text);background:radial-gradient(ellipse at 100% 0%,#2b2055 0%,transparent 45%),var(--mg-bg);border-left:1px solid #49376a;box-shadow:-14px 0 42px #0800158c;font:14px/1.45 ui-rounded,"Segoe UI",system-ui,sans-serif;color-scheme:dark;pointer-events:auto}
-    #stremio-migaku-cue-browser[hidden],#stremio-migaku-player-toolbar[hidden],#stremio-migaku-subtitle-overlay[hidden],#stremio-migaku-cue-browser .smb-return[hidden],#stremio-migaku-cue-browser .smb-secondary-toggle[hidden]{display:none!important}
+    #stremio-migaku-cue-browser[hidden],#stremio-migaku-player-toolbar[hidden],#stremio-migaku-cue-browser .smb-return[hidden],#stremio-migaku-cue-browser .smb-secondary-toggle[hidden],#stremio-migaku-cue-browser .smb-mine[hidden],#stremio-migaku-cue-browser .smb-filter-action[hidden]{display:none!important}
     #stremio-migaku-cue-browser *{box-sizing:border-box}
     #stremio-migaku-cue-browser button{font:inherit;cursor:pointer}
     #stremio-migaku-cue-browser button:focus-visible,#stremio-migaku-cue-browser a:focus-visible{outline:2px solid var(--mg-violet);outline-offset:2px}
@@ -477,6 +726,9 @@ export function mountCuePanel(config) {
     #stremio-migaku-cue-browser .smb-parser-alert{display:flex;align-items:center;gap:8px;margin:5px 0 2px;padding:8px 9px;border:1px solid #a83a4c;border-radius:9px;color:#ff7888;background:#39131e;font-size:13px;font-weight:800;line-height:1.3}
     #stremio-migaku-cue-browser .smb-parser-alert[hidden]{display:none!important}
     #stremio-migaku-cue-browser .smb-parser-alert span{min-width:0;flex:1}
+    #stremio-migaku-cue-browser[data-narrow-side="true"] .smb-parser-alert{flex-wrap:wrap;gap:6px;font-size:12px}
+    #stremio-migaku-cue-browser[data-narrow-side="true"] .smb-parser-alert span{flex:1 0 100%;width:100%}
+    #stremio-migaku-cue-browser[data-narrow-side="true"] .smb-parser-retry{min-height:40px;margin-left:auto}
     #stremio-migaku-cue-browser .smb-parser-retry{flex:0 0 auto;min-height:36px;padding:5px 9px;border:1px solid #d85c6e;border-radius:8px;color:#fff;background:#6d2332;font-size:12px;font-weight:800;pointer-events:auto;touch-action:manipulation}
     #stremio-migaku-cue-browser .smb-parser-retry:hover{background:#8e2f43}
     #stremio-migaku-cue-browser .smb-title-row{display:flex;align-items:center;gap:8px}
@@ -512,30 +764,76 @@ export function mountCuePanel(config) {
     #stremio-migaku-cue-browser[data-narrow-side="true"] .smb-copy{grid-column:1/-1}
     #stremio-migaku-cue-browser .smb-card[data-selected=true]{border-color:#bd6eff;background:#30204f;box-shadow:inset 3px 0 #bd6eff}
     #stremio-migaku-cue-browser .smb-copy{min-width:0}
-    #stremio-migaku-cue-browser .smb-card,#stremio-migaku-cue-browser .smb-row,#stremio-migaku-cue-browser .smb-copy,#stremio-migaku-cue-browser .smb-target,#stremio-migaku-cue-browser .smb-target *,#stremio-migaku-subtitle-overlay,#stremio-migaku-subtitle-overlay .smb-overlay-target,#stremio-migaku-subtitle-overlay .smb-overlay-target *{overflow:visible!important}
+    #stremio-migaku-cue-browser .smb-card,#stremio-migaku-cue-browser .smb-row,#stremio-migaku-cue-browser .smb-copy,#stremio-migaku-cue-browser .smb-target,#stremio-migaku-cue-browser .smb-target *{overflow:visible!important}
     #stremio-migaku-cue-browser .smb-actions{display:flex;grid-column:2;grid-row:1;flex-direction:column;align-items:center;justify-self:end;gap:2px;width:128px;min-width:128px}
     #stremio-migaku-cue-browser .smb-mine{display:grid;width:48px;height:48px;min-width:48px;min-height:48px;place-items:center;padding:0;border:1px solid #584574;border-radius:10px;color:#f4eaff;background:#30254f;pointer-events:auto!important;touch-action:manipulation}
     #stremio-migaku-cue-browser .smb-mine svg{width:16px;height:16px;pointer-events:none}
     #stremio-migaku-cue-browser .smb-mine:hover{border-color:var(--mg-violet);background:#49376c}
     #stremio-migaku-cue-browser .smb-mine:disabled{opacity:.58;cursor:wait}
     #stremio-migaku-cue-browser .smb-target{display:block;color:var(--mg-text);font-size:var(--smb-target-font-size,24px);font-weight:500;line-height:1.38;overflow-wrap:anywhere;user-select:text!important;-webkit-user-select:text!important}
+    #stremio-migaku-cue-browser .smb-target:not(.-mgk-parsed-sentence):not(.-mgk-parsed-group),#stremio-migaku-cue-browser .smb-target:not(.-mgk-parsed-sentence):not(.-mgk-parsed-group) *{color:transparent!important;-webkit-text-fill-color:transparent!important;text-shadow:none!important;background-color:transparent!important}
+    #stremio-migaku-cue-browser .smb-target:not(.-mgk-parsed-sentence):not(.-mgk-parsed-group)::after{content:'…';color:#b69bda!important;-webkit-text-fill-color:#b69bda!important}
+    #stremio-migaku-cue-browser .smb-target .migaku-token{display:inline-flex!important;flex-direction:column!important;align-items:center!important;vertical-align:bottom!important;max-width:100%!important;white-space:normal!important}
+    #stremio-migaku-cue-browser .smb-target .migaku-token>.migaku-ruby{display:flex!important;flex-direction:column!important;align-items:center!important;max-width:100%!important;white-space:normal!important}
+    #stremio-migaku-cue-browser .smb-target .migaku-token *{white-space:normal!important}
     #stremio-migaku-cue-browser .smb-target .migaku-token,#stremio-migaku-cue-browser .smb-target .migaku-token>.migaku-ruby,#stremio-migaku-cue-browser .smb-target .migaku-token .migaku-fragment,#stremio-migaku-cue-browser .smb-target .migaku-token .migaku-surface,#stremio-migaku-cue-browser .smb-target .migaku-token .migaku-surface *{font-size:inherit!important;line-height:inherit!important}
-    #stremio-migaku-cue-browser .smb-target .migaku-token .migaku-reading{font-size:.55em!important;line-height:1!important}
+    #stremio-migaku-cue-browser .smb-target .migaku-token .migaku-reading{display:block!important;width:max-content!important;min-width:0!important;max-width:100%!important;height:auto!important;opacity:1!important;visibility:visible!important;font-size:.55em!important;line-height:1!important}
+    #stremio-migaku-cue-browser .smb-target .migaku-token .migaku-reading rt{display:block!important}
+    #stremio-migaku-cue-browser .smb-target .migaku-token .migaku-surface{display:block!important}
     #stremio-migaku-cue-browser .smb-target .migaku-token .migaku-reading rt,#stremio-migaku-cue-browser .smb-target .migaku-token .migaku-reading rp{font-size:inherit!important;line-height:inherit!important}
     #stremio-migaku-cue-browser .smb-target .migaku-token.-mgk-recommended .migaku-surface{padding:0 .08em;border-radius:2px;color:#17112b!important;background:#fff!important;box-decoration-break:clone;-webkit-box-decoration-break:clone}
+    /* Migaku 1.33.0.5 browser.css palette, scoped to Migaku's own token metadata. */
+    #stremio-migaku-cue-browser .smb-target .migaku-token[data-mgk-pitch="h"] .migaku-surface,#stremio-migaku-cue-browser .smb-target .migaku-token[data-mgk-pitch="h"] .migaku-reading rt{color:#2880ff!important}
+    #stremio-migaku-cue-browser .smb-target .migaku-token[data-mgk-pitch="a"] .migaku-surface,#stremio-migaku-cue-browser .smb-target .migaku-token[data-mgk-pitch="a"] .migaku-reading rt{color:#fe4670!important}
+    #stremio-migaku-cue-browser .smb-target .migaku-token[data-mgk-pitch="n"] .migaku-surface,#stremio-migaku-cue-browser .smb-target .migaku-token[data-mgk-pitch="n"] .migaku-reading rt{color:#fba335!important}
+    #stremio-migaku-cue-browser .smb-target .migaku-token[data-mgk-pitch="o"] .migaku-surface,#stremio-migaku-cue-browser .smb-target .migaku-token[data-mgk-pitch="o"] .migaku-reading rt{color:#38b8a1!important}
+    #stremio-migaku-cue-browser .smb-target .migaku-token[data-mgk-pitch="k"] .migaku-surface,#stremio-migaku-cue-browser .smb-target .migaku-token[data-mgk-pitch="k"] .migaku-reading rt{color:#8d4bf6!important}
+    #stremio-migaku-cue-browser .smb-target .migaku-token.-mgk-recommended[data-mgk-pitch="h"] .migaku-surface,#stremio-migaku-cue-browser .smb-target .migaku-token.-mgk-recommended[data-mgk-pitch="h"] .migaku-reading rt{color:#2880ff!important}
+    #stremio-migaku-cue-browser .smb-target .migaku-token.-mgk-recommended[data-mgk-pitch="a"] .migaku-surface,#stremio-migaku-cue-browser .smb-target .migaku-token.-mgk-recommended[data-mgk-pitch="a"] .migaku-reading rt{color:#fe4670!important}
+    #stremio-migaku-cue-browser .smb-target .migaku-token.-mgk-recommended[data-mgk-pitch="n"] .migaku-surface,#stremio-migaku-cue-browser .smb-target .migaku-token.-mgk-recommended[data-mgk-pitch="n"] .migaku-reading rt{color:#fba335!important}
+    #stremio-migaku-cue-browser .smb-target .migaku-token.-mgk-recommended[data-mgk-pitch="o"] .migaku-surface,#stremio-migaku-cue-browser .smb-target .migaku-token.-mgk-recommended[data-mgk-pitch="o"] .migaku-reading rt{color:#38b8a1!important}
+    #stremio-migaku-cue-browser .smb-target .migaku-token.-mgk-recommended[data-mgk-pitch="k"] .migaku-surface,#stremio-migaku-cue-browser .smb-target .migaku-token.-mgk-recommended[data-mgk-pitch="k"] .migaku-reading rt{color:#8d4bf6!important}
+    #stremio-migaku-cue-browser .smb-target .migaku-surface [data-mgk-mandarin-tone="1"],#stremio-migaku-cue-browser .smb-target .migaku-reading [data-mgk-mandarin-tone="1"]{color:#fe4670!important}
+    #stremio-migaku-cue-browser .smb-target .migaku-surface [data-mgk-mandarin-tone="2"],#stremio-migaku-cue-browser .smb-target .migaku-reading [data-mgk-mandarin-tone="2"]{color:#fba335!important}
+    #stremio-migaku-cue-browser .smb-target .migaku-surface [data-mgk-mandarin-tone="3"],#stremio-migaku-cue-browser .smb-target .migaku-reading [data-mgk-mandarin-tone="3"]{color:#38b8a1!important}
+    #stremio-migaku-cue-browser .smb-target .migaku-surface [data-mgk-mandarin-tone="4"],#stremio-migaku-cue-browser .smb-target .migaku-reading [data-mgk-mandarin-tone="4"]{color:#2880ff!important}
+    #stremio-migaku-cue-browser .smb-target .migaku-surface [data-mgk-mandarin-tone="5"],#stremio-migaku-cue-browser .smb-target .migaku-reading [data-mgk-mandarin-tone="5"]{color:#66669c!important}
+    #stremio-migaku-subtitle-overlay{position:absolute;z-index:1;display:block;transform:translate(-50%,-100%);width:max-content;max-width:min(88%,1100px);max-height:38%;overflow:hidden;padding:2px 8px;color:#fff;text-align:center;font:600 clamp(18px,3.5vw,40px)/1.25 Arial,sans-serif;text-wrap:balance;background:transparent;-webkit-text-stroke:1px #000;paint-order:stroke fill;pointer-events:none;text-shadow:0 1px 2px #000,0 0 4px #000;user-select:none;-webkit-user-select:none}
+    #stremio-migaku-subtitle-overlay[hidden]{display:none!important}
+    #stremio-migaku-subtitle-overlay .smb-overlay-target{display:block;color:inherit;font-size:inherit!important;line-height:inherit!important;overflow-wrap:anywhere;white-space:normal!important}
+    #stremio-migaku-subtitle-layer #stremio-migaku-subtitle-overlay .smb-overlay-target .migaku-token{display:inline-flex!important;flex-direction:column!important;align-items:center!important;vertical-align:bottom!important;max-width:100%!important;white-space:normal!important;font-size:inherit!important;line-height:inherit!important}
+    #stremio-migaku-subtitle-layer #stremio-migaku-subtitle-overlay .smb-overlay-target .migaku-token>.migaku-ruby{display:flex!important;flex-direction:column!important;align-items:center!important;max-width:100%!important;white-space:normal!important}
+    #stremio-migaku-subtitle-overlay .smb-overlay-target .migaku-token *{white-space:normal!important;font-size:inherit!important;line-height:inherit!important}
+    #stremio-migaku-subtitle-overlay .smb-overlay-target .migaku-token .migaku-reading{display:block!important;width:max-content!important;min-width:0!important;max-width:100%!important;height:auto!important;opacity:1!important;visibility:visible!important;font-size:.55em!important;line-height:1!important}
+    #stremio-migaku-subtitle-overlay .smb-overlay-target .migaku-token .migaku-reading rt{display:block!important}
+    #stremio-migaku-subtitle-layer #stremio-migaku-subtitle-overlay .smb-overlay-target .migaku-token .migaku-surface{display:block!important}
+    #stremio-migaku-subtitle-overlay .smb-overlay-target .migaku-token .migaku-reading rt,#stremio-migaku-subtitle-overlay .smb-overlay-target .migaku-token .migaku-reading rp{font-size:inherit!important;line-height:inherit!important}
+    #stremio-migaku-subtitle-overlay .migaku-token.-mgk-recommended .migaku-surface{padding:0 .08em;border-radius:2px;color:#17112b!important;background:#fff!important;box-decoration-break:clone;-webkit-box-decoration-break:clone}
+    #stremio-migaku-subtitle-overlay .migaku-token[data-mgk-pitch="h"] .migaku-surface,#stremio-migaku-subtitle-overlay .migaku-token[data-mgk-pitch="h"] .migaku-reading rt{color:#2880ff!important}
+    #stremio-migaku-subtitle-overlay .migaku-token[data-mgk-pitch="a"] .migaku-surface,#stremio-migaku-subtitle-overlay .migaku-token[data-mgk-pitch="a"] .migaku-reading rt{color:#fe4670!important}
+    #stremio-migaku-subtitle-overlay .migaku-token[data-mgk-pitch="n"] .migaku-surface,#stremio-migaku-subtitle-overlay .migaku-token[data-mgk-pitch="n"] .migaku-reading rt{color:#fba335!important}
+    #stremio-migaku-subtitle-overlay .migaku-token[data-mgk-pitch="o"] .migaku-surface,#stremio-migaku-subtitle-overlay .migaku-token[data-mgk-pitch="o"] .migaku-reading rt{color:#38b8a1!important}
+    #stremio-migaku-subtitle-overlay .migaku-token[data-mgk-pitch="k"] .migaku-surface,#stremio-migaku-subtitle-overlay .migaku-token[data-mgk-pitch="k"] .migaku-reading rt{color:#8d4bf6!important}
+    #stremio-migaku-subtitle-overlay .migaku-surface [data-mgk-mandarin-tone="1"],#stremio-migaku-subtitle-overlay .migaku-reading [data-mgk-mandarin-tone="1"]{color:#fe4670!important}
+    #stremio-migaku-subtitle-overlay .migaku-surface [data-mgk-mandarin-tone="2"],#stremio-migaku-subtitle-overlay .migaku-reading [data-mgk-mandarin-tone="2"]{color:#fba335!important}
+    #stremio-migaku-subtitle-overlay .migaku-surface [data-mgk-mandarin-tone="3"],#stremio-migaku-subtitle-overlay .migaku-reading [data-mgk-mandarin-tone="3"]{color:#38b8a1!important}
+    #stremio-migaku-subtitle-overlay .migaku-surface [data-mgk-mandarin-tone="4"],#stremio-migaku-subtitle-overlay .migaku-reading [data-mgk-mandarin-tone="4"]{color:#2880ff!important}
+    #stremio-migaku-subtitle-overlay .migaku-surface [data-mgk-mandarin-tone="5"],#stremio-migaku-subtitle-overlay .migaku-reading [data-mgk-mandarin-tone="5"]{color:#66669c!important}
+    #stremio-migaku-subtitle-overlay .smb-overlay-secondary{display:block;margin-top:2px;color:#fff;font-size:.82em;font-weight:500}
+    #stremio-migaku-subtitle-overlay .migaku-token{pointer-events:auto;cursor:pointer}
     #stremio-migaku-cue-browser .smb-secondary{display:block;margin-top:5px;color:#aaa1bf;font-size:var(--smb-secondary-font-size,16px);font-weight:450;line-height:1.3;overflow-wrap:anywhere}
     #stremio-migaku-cue-browser .smb-secondary[hidden]{display:none}
     #stremio-migaku-cue-browser .smb-time{display:flex;flex:0 0 auto;width:128px;min-width:128px;max-width:128px;flex-direction:column;align-items:center;justify-self:center;gap:1px;color:#f1e9fb;font:750 28px/1.1 ui-monospace,SFMono-Regular,Consolas,monospace;font-variant-numeric:tabular-nums;white-space:nowrap;word-break:keep-all;overflow-wrap:normal}
     #stremio-migaku-cue-browser .smb-time-jump{display:grid;place-items:center;flex:0 0 auto;width:128px;min-width:128px;max-width:128px;min-height:30px;padding:1px 3px;border:0;border-radius:5px;color:inherit;background:transparent;font:inherit;font-variant-numeric:tabular-nums;text-align:center;white-space:nowrap;word-break:keep-all;overflow-wrap:normal;cursor:pointer;pointer-events:auto!important;touch-action:manipulation}
     #stremio-migaku-cue-browser .smb-time-jump:hover{text-decoration:underline;color:#fff}
-    #stremio-migaku-cue-browser[data-layout-orientation="side"] .smb-row{grid-template-columns:minmax(0,1fr) 128px;grid-template-rows:auto;align-items:center;gap:2px 5px}
-    #stremio-migaku-cue-browser[data-layout-orientation="side"] .smb-copy{grid-column:1;grid-row:1}
-    #stremio-migaku-cue-browser[data-layout-orientation="side"] .smb-actions{grid-column:2;grid-row:1;justify-self:end}
-    #stremio-migaku-cue-browser[data-layout-orientation="side"] .smb-time{flex-direction:column;align-items:center;justify-content:center;gap:0}
-    #stremio-migaku-cue-browser[data-layout-orientation="side"] .smb-time-jump{flex-basis:auto;width:128px;min-width:128px;max-width:128px;min-height:28px;padding:0 1px;font-size:inherit}
-    #stremio-migaku-cue-browser[data-layout-orientation="side"][data-narrow-side="true"] .smb-row{grid-template-columns:minmax(0,1fr) 128px;grid-template-rows:auto auto}
+    #stremio-migaku-cue-browser[data-layout-orientation="side"] .smb-row{grid-template-columns:minmax(0,1fr);grid-template-rows:auto auto;align-items:start;gap:2px}
+    #stremio-migaku-cue-browser[data-layout-orientation="side"] .smb-copy{grid-column:1/-1;grid-row:1}
+    #stremio-migaku-cue-browser[data-layout-orientation="side"] .smb-actions{grid-column:1/-1;grid-row:2;display:flex;flex-direction:row;align-items:center;justify-self:end;gap:6px;width:auto;min-width:0}
+    #stremio-migaku-cue-browser[data-layout-orientation="side"] .smb-time{width:auto;min-width:0;max-width:none;flex-direction:row;align-items:center;justify-content:flex-end;gap:2px;font-size:16px}
+    #stremio-migaku-cue-browser[data-layout-orientation="side"] .smb-time-jump{flex:0 0 auto;width:auto;min-width:60px;max-width:none;min-height:28px;padding:0 3px;font-size:inherit}
+    #stremio-migaku-cue-browser[data-layout-orientation="side"][data-narrow-side="true"] .smb-row{grid-template-columns:minmax(0,1fr);grid-template-rows:auto auto}
     #stremio-migaku-cue-browser[data-layout-orientation="side"][data-narrow-side="true"] .smb-copy{grid-column:1/-1;grid-row:1}
-    #stremio-migaku-cue-browser[data-layout-orientation="side"][data-narrow-side="true"] .smb-actions{grid-column:2;grid-row:2;justify-self:end}
+    #stremio-migaku-cue-browser[data-layout-orientation="side"][data-narrow-side="true"] .smb-actions{grid-column:1/-1;grid-row:2;justify-self:end}
     #stremio-migaku-cue-browser .smb-dock{display:flex;flex:0 0 auto;align-items:center;gap:6px;padding:0 8px 1px;border:0;background:transparent}
     #stremio-migaku-cue-browser .smb-dock[hidden]{display:none!important}
     #stremio-migaku-cue-browser .smb-media-transfer{flex:0 0 auto;width:auto;min-height:24px;margin:0;padding:2px 8px;border:1px dashed #9374b5;border-radius:999px;color:#eee4fb;background:#2b2050;font-size:9px;font-weight:750;white-space:nowrap;cursor:grab}
@@ -549,10 +847,6 @@ export function mountCuePanel(config) {
     #stremio-migaku-edge-restore svg{width:16px;height:16px;pointer-events:none}
     #stremio-migaku-edge-restore:hover,#stremio-migaku-edge-restore:focus-visible{background:#49376c}
     #stremio-migaku-edge-restore[hidden]{display:none}
-    #stremio-migaku-subtitle-overlay{position:absolute;z-index:1;transform:translate(-50%,-100%);width:max-content;max-width:min(84%,1100px);padding:1px 6px;color:#fff;text-align:center;font:500 clamp(18px,2.5vw,40px)/1.2 Arial,sans-serif;text-wrap:balance;background:transparent;-webkit-text-stroke:1px #000;paint-order:stroke fill;pointer-events:auto;text-shadow:0 1px 2px #000,0 0 4px #000;user-select:text!important;-webkit-user-select:text!important}
-    #stremio-migaku-subtitle-overlay .smb-overlay-target,#stremio-migaku-subtitle-overlay .smb-overlay-target .migaku-token,#stremio-migaku-subtitle-overlay .smb-overlay-target .migaku-ruby,#stremio-migaku-subtitle-overlay .smb-overlay-target .migaku-surface,#stremio-migaku-subtitle-overlay .smb-overlay-target .migaku-surface *{font-size:inherit!important;line-height:inherit!important}
-    #stremio-migaku-subtitle-overlay[hidden]{display:none}
-    #stremio-migaku-subtitle-overlay .smb-overlay-secondary{display:block;margin-top:1px;font-size:.84em;font-weight:500}
     #stremio-migaku-player-toolbar{position:absolute;z-index:3;top:max(12px,env(safe-area-inset-top,0px));left:50%;display:flex;align-items:center;gap:3px;max-width:calc(100vw - 16px);overflow-x:auto;overflow-y:hidden;scrollbar-width:none;overscroll-behavior-x:contain;transform:translateX(-50%);padding:5px 7px;border:1px solid #ffffff36;border-radius:999px;background:#130d28d9;box-shadow:0 3px 14px #0008;backdrop-filter:blur(10px);pointer-events:auto;opacity:1;transition:opacity 520ms ease}
     #stremio-migaku-player-toolbar::-webkit-scrollbar{display:none}
     #stremio-migaku-player-toolbar[data-visible="false"]{opacity:0;pointer-events:none}
@@ -591,23 +885,29 @@ export function mountCuePanel(config) {
 
   const subtitleOverlay = document.createElement('div');
   subtitleOverlay.id = 'stremio-migaku-subtitle-overlay';
-  subtitleOverlay.lang = migakuLanguage;
   subtitleOverlay.setAttribute('aria-live', 'off');
   subtitleOverlay.hidden = true;
   let overlayTarget = document.createElement('span');
   overlayTarget.className = 'smb-overlay-target';
-  overlayTarget.lang = migakuLanguage;
-  let activeOverlaySentence = '';
   const overlaySecondary = document.createElement('span');
   overlaySecondary.className = 'smb-overlay-secondary notranslate';
   overlaySecondary.setAttribute('translate', 'no');
   overlaySecondary.lang = config.secondaryLanguage || '';
+  overlaySecondary.hidden = !config.secondaryLabel;
   subtitleOverlay.append(overlayTarget, overlaySecondary);
-  uiHost.append(subtitleOverlay);
+  const subtitleLayer = document.createElement('div');
+  subtitleLayer.id = 'stremio-migaku-subtitle-layer';
+  subtitleLayer.style.cssText = 'position:fixed;inset:0;z-index:2147483647;pointer-events:none;overflow:visible;isolation:isolate;';
+  subtitleLayer.append(subtitleOverlay);
+  document.documentElement.append(subtitleLayer);
+  let refreshActiveOverlay = () => {};
 
   const panel = document.createElement('aside');
   panel.id = 'stremio-migaku-cue-browser';
   panel.dataset.bridgeToken = String(config.bridgeToken || '');
+  // Lets the popup detect pages that still hold a prior renderer closure.
+  panel.dataset.smbRendererRevision = '13';
+  panel.dataset.smbSourcePagePath = String(config.sourcePagePath || '');
   panel.dataset.mediaTitle = String(config.title || '').trim();
   panel.dataset.targetLabel = String(config.targetLabel || '').trim();
   panel.dataset.secondaryLabel = String(config.secondaryLabel || '').trim();
@@ -688,11 +988,10 @@ export function mountCuePanel(config) {
       subtitle.hidden = !showSecondary;
       subtitle.textContent = showSecondary ? subtitle.__stremioSecondaryText || '' : '';
     }
-    overlaySecondary.textContent = showSecondary ? normalizeText(active?.row?.secondary) : '';
-    overlaySecondary.hidden = !showSecondary || !overlaySecondary.textContent;
   };
   secondaryInput.addEventListener('change', () => {
     setSecondaryVisibility(secondaryInput.checked);
+    refreshActiveOverlay(active);
     void chrome.storage.local.set({ showSecondarySubtitles: secondaryInput.checked }).catch(() => {});
   });
   void chrome.storage.local.get({ showSecondarySubtitles: false }).then((settings) => {
@@ -756,6 +1055,7 @@ export function mountCuePanel(config) {
   mineSelectedButton.className = 'smb-filter-action';
   mineSelectedButton.textContent = 'Mine selected';
   mineSelectedButton.setAttribute('aria-label', 'Create Migaku cards for selected subtitles in order');
+  mineSelectedButton.hidden = config.captureEnabled === false;
   const filterCount = document.createElement('span');
   filterCount.className = 'smb-filter-count';
   filterCount.setAttribute('aria-live', 'polite');
@@ -820,7 +1120,7 @@ export function mountCuePanel(config) {
         filteredCueItems();
         const complete = await parseCueFilterInChunks(value, generation);
         if (!complete) return;
-        if (filterSelect.value === value && status.dataset.smbParserWarning !== 'true') status.textContent = '';
+        if (filterSelect.value === value) status.textContent = '';
       } catch (error) {
         if (filterSelect.value === value) {
           filterSelect.value = 'all';
@@ -859,24 +1159,22 @@ export function mountCuePanel(config) {
   status.className = 'smb-status';
   status.setAttribute('role', 'status');
   status.setAttribute('aria-live', 'polite');
+  let parserWarningMessage = '';
   const syncParserAlert = () => {
-    const message = status.textContent.trim();
-    const isMigakuParseError = status.dataset.tone === 'error'
-      && /migaku/i.test(message)
-      && /(parse|parsed|word|subtitle)/i.test(message);
-    parserAlertText.textContent = isMigakuParseError ? message : '';
+    const message = parserWarningMessage;
+    const isMigakuParseError = Boolean(message);
+    const narrow = panel.dataset.narrowSide === 'true';
+    parserAlertText.textContent = !isMigakuParseError ? '' : narrow
+      ? message.replace(/Migaku did not parse (\d+) subtitle cues?.*/i, 'Migaku could not parse $1 cues. Check language.')
+      : message;
+    parserRetryButton.textContent = narrow ? 'Retry parse' : 'Retry Migaku parse';
     parserAlert.hidden = !isMigakuParseError;
   };
-  const parserAlertObserver = new MutationObserver(syncParserAlert);
-  parserAlertObserver.observe(status, {
-    attributes: true, attributeFilter: ['data-tone'], childList: true, characterData: true, subtree: true,
-  });
   let retryMigakuParsing = () => {};
   let ensureMigakuLanguageWatch = () => {};
-  let refreshOverlaySentence = () => {};
   let ensureMigakuTokens = async () => { throw new Error('Migaku parser is not ready.'); };
-  let promoteParsedCueToOverlay = () => false;
   let parserVisibilityObserver = null;
+  let parserVisibleObserver = null;
   let migakuMarkerObserver = null;
   let parserFlushTimer = 0;
   let cancelMigakuParser = () => {};
@@ -892,12 +1190,17 @@ export function mountCuePanel(config) {
     dock.hidden = !status.textContent.trim();
   };
   const dockObserver = new MutationObserver(syncDockVisibility);
-  dockObserver.observe(status, { childList: true, characterData: true, subtree: true });
+  dockObserver.observe(status, {
+    attributes: true, attributeFilter: ['data-smb-parser-warning'],
+    childList: true, characterData: true, subtree: true,
+  });
   rows.forEach((row, index) => {
     const id = String(row.id || `${row.start}:${row.end}:${index}`);
     const card = document.createElement('article');
     card.className = 'smb-card';
     card.dataset.cueId = id;
+    card.dataset.startMs = String(row.start);
+    card.dataset.endMs = String(row.end);
     card.dataset.current = 'false';
     card.setAttribute('role', 'listitem');
     card.lang = migakuLanguage;
@@ -911,6 +1214,7 @@ export function mountCuePanel(config) {
     const mine = document.createElement('button');
     mine.type = 'button';
     mine.className = 'smb-mine notranslate migaku-app';
+    mine.hidden = config.captureEnabled === false;
     mine.setAttribute('translate', 'no');
     mine.innerHTML = '<svg viewBox="0 0 20 20" aria-hidden="true" focusable="false"><path d="M5 2.75h6.2l3.8 3.8v3.7M11 2.9v4h4M5 2.75v14.5h5m6.5-3.75v5M14 16h5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>';
     mine.title = 'Mine sentence';
@@ -1024,6 +1328,11 @@ export function mountCuePanel(config) {
       if ((!force && (captureInProgress || targetResolutionInProgress)) || targetResolutionInProgress) {
         return { ok: false, error: 'Another sentence is being prepared.' };
       }
+      if (!cueText(row.target)) {
+        status.textContent = 'No subtitle text remains after removing bracketed content.';
+        status.dataset.tone = 'error';
+        return { ok: false, error: status.textContent };
+      }
       if (force) clickedMigakuToken = null;
       let tokens = [...target.querySelectorAll('.migaku-token')];
       let token = resolveTargetToken(tokens, clickedMigakuToken, Boolean(clickedMigakuToken));
@@ -1056,7 +1365,8 @@ export function mountCuePanel(config) {
       }
       activeMigakuToken = clickedMigakuToken ? token : null;
       requestTargetWord = tokenSurfaceText(token);
-      return await requestCueCapture(row.start + subtitleOffsetMs, row.end + subtitleOffsetMs, row.target, mine, row.secondary);
+      return await requestCueCapture(row.start + subtitleOffsetMs, row.end + subtitleOffsetMs,
+        cueText(row.target), mine, normalizeText(row.secondary));
     };
     mine.addEventListener('click', (event) => { void cueItem.mineSentence(event); });
     elements.push(cueItem);
@@ -1064,7 +1374,7 @@ export function mountCuePanel(config) {
 
   const mountCueText = (item) => {
     if (!item || item.target.dataset.smbMigakuTextState !== 'unmounted') return;
-    item.target.replaceChildren(document.createTextNode(normalizeText(item.row.target)));
+    item.target.replaceChildren(document.createTextNode(cueText(item.row.target)));
     item.target.dataset.smbMigakuTextState = 'mounted';
     item.target.dataset.smbMigakuParseState = 'idle';
   };
@@ -1172,14 +1482,27 @@ export function mountCuePanel(config) {
     const parseResults = new Map();
     const parseRequests = new Map();
     const parseFailures = new Map();
-    const lateParseObservers = new Map();
     const activeParseCancellers = new Set();
     const nearViewportItems = new Set();
+    const visibleViewportItems = new Set();
     const parseConcurrency = 1;
     const parseBatchSize = 4;
     let parseBatchTimer = 0;
     let activeMigakuParses = 0;
     let parseGeneration = 0;
+    let migakuRelayUnavailable = false;
+    let automaticMigakuRetryTimer = 0;
+    let automaticMigakuRetryCount = 0;
+    const automaticMigakuRetryDelaysMs = [1200, 3500, 8000, 14000];
+    const scheduleAutomaticMigakuRetry = () => {
+      if (automaticMigakuRetryTimer || automaticMigakuRetryCount >= automaticMigakuRetryDelaysMs.length) return;
+      const delayMs = automaticMigakuRetryDelaysMs[automaticMigakuRetryCount];
+      automaticMigakuRetryTimer = window.setTimeout(() => {
+        automaticMigakuRetryTimer = 0;
+        automaticMigakuRetryCount += 1;
+        retryMigakuParsing();
+      }, delayMs);
+    };
     const targetToItem = new WeakMap(elements.map((item) => [item.target, item]));
     const nativeMigakuTokens = (target) => [...target.querySelectorAll('.migaku-token')]
       .filter((token) => !token.parentElement?.closest?.('.migaku-token'));
@@ -1191,15 +1514,13 @@ export function mountCuePanel(config) {
         const count = parseFailures.size;
         const reasons = new Map();
         for (const message of parseFailures.values()) reasons.set(message, (reasons.get(message) || 0) + 1);
+        if ([...reasons.keys()].some((message) => /relay is unavailable|did not parse this subtitle on the current page/i.test(message))) {
+          scheduleAutomaticMigakuRetry();
+        }
         const detail = [...reasons].slice(0, 2).map(([message, amount]) => `${message} (${amount})`).join('; ');
-        status.textContent = `Migaku did not parse ${count} subtitle cue${count === 1 ? '' : 's'}${detail ? `: ${detail}` : ''}. Verify Migaku's selected language, then retry.`;
-        status.dataset.tone = 'error';
-        status.dataset.smbParserWarning = 'true';
-      } else if (status.dataset.smbParserWarning === 'true') {
-        status.textContent = '';
-        delete status.dataset.tone;
-        delete status.dataset.smbParserWarning;
-      }
+        parserWarningMessage = `Migaku did not parse ${count} subtitle cue${count === 1 ? '' : 's'}${detail ? `: ${detail}` : ''}. Verify Migaku's selected language, then retry.`;
+      } else parserWarningMessage = '';
+      syncParserAlert();
     };
     const markNativeMigakuParseReady = (request, tokens = nativeMigakuTokens(request.target)) => {
       const { target, language } = request;
@@ -1208,93 +1529,192 @@ export function mountCuePanel(config) {
       target.dataset.smbMigakuLanguage = language;
       parseFailures.delete(target);
       delete target.dataset.smbMigakuParseError;
+      if (!parseFailures.size) {
+        automaticMigakuRetryCount = 0;
+        window.clearTimeout(automaticMigakuRetryTimer);
+        automaticMigakuRetryTimer = 0;
+      }
       const item = targetToItem.get(target);
-      if (item === active) promoteParsedCueToOverlay(item);
+      if (item) refreshActiveOverlay(item);
     };
-    const clearLateParseObservers = () => {
-      for (const { observer, timer } of lateParseObservers.values()) {
-        observer.disconnect();
-        window.clearTimeout(timer);
+    const nativeMigakuParseProbeMs = 80;
+    const awaitNativeMigakuParse = (request, timeoutMs = 1100) => new Promise((resolve) => {
+      if (hasNativeMigakuParse(request.target) && String(request.target.lang || '') === request.language) {
+        resolve(nativeMigakuTokens(request.target));
+        return;
       }
-      lateParseObservers.clear();
-    };
-    const watchForLateMigakuParse = (request) => {
-      const { target, language, generation } = request;
-      const previous = lateParseObservers.get(target);
-      if (previous) {
-        previous.observer.disconnect();
-        window.clearTimeout(previous.timer);
-        lateParseObservers.delete(target);
-      }
-      if (lateParseObservers.size >= 12) {
-        const [oldestTarget, oldest] = lateParseObservers.entries().next().value;
-        oldest.observer.disconnect();
-        window.clearTimeout(oldest.timer);
-        lateParseObservers.delete(oldestTarget);
-      }
-      let observer;
-      const stop = () => {
-        observer?.disconnect();
-        const current = lateParseObservers.get(target);
-        if (current?.observer === observer) {
-          window.clearTimeout(current.timer);
-          lateParseObservers.delete(target);
-        }
-      };
-      const recover = () => {
-        if (generation !== parseGeneration || !target.isConnected) return stop();
-        if (String(target.lang || '') !== language || !hasNativeMigakuParse(target)) return;
-        stop();
-        markNativeMigakuParseReady(request);
-        updateParserStatus();
-        refreshCueList();
-      };
-      observer = new MutationObserver(recover);
-      observer.observe(target, { childList: true, subtree: true, attributes: true, characterData: true });
-      const timer = window.setTimeout(stop, 30000);
-      lateParseObservers.set(target, { observer, timer });
-      recover();
-    };
-    const awaitNativeMigakuParse = (request) => new Promise((resolve, reject) => {
-      const { target, language, sentence, generation } = request;
       let settled = false;
-      let settleTimer = 0;
-      let timeout = 0;
-      let observer;
+      let timer = 0;
+      let ownershipProbeTimer = 0;
+      let nativeParseClaimed = hasMigakuStartedParsing(request.target);
+      const finish = (tokens) => {
+        if (settled) return;
+        settled = true;
+        window.clearTimeout(timer);
+        window.clearTimeout(ownershipProbeTimer);
+        observer.disconnect();
+        activeParseCancellers.delete(cancel);
+        resolve(tokens);
+      };
+      const cancel = () => finish(null);
+      const observer = new MutationObserver(() => {
+        if (String(request.target.lang || '') === request.language && hasNativeMigakuParse(request.target)) {
+          finish(nativeMigakuTokens(request.target));
+        } else if (!nativeParseClaimed && hasMigakuStartedParsing(request.target)) {
+          nativeParseClaimed = true;
+          window.clearTimeout(ownershipProbeTimer);
+        }
+      });
+      activeParseCancellers.add(cancel);
+      observer.observe(request.target, {
+        attributes: true, attributeFilter: ['class', 'lang'], childList: true, subtree: true,
+      });
+      timer = window.setTimeout(() => finish(null), timeoutMs);
+      if (!nativeParseClaimed) {
+        ownershipProbeTimer = window.setTimeout(() => finish(null), Math.min(nativeMigakuParseProbeMs, timeoutMs));
+      }
+    });
+    const migakuRelayRequest = (methodName, detail, timeoutMs = 3000) => new Promise((resolve, reject) => {
+      const msgId = `stremio-migaku-${crypto.randomUUID()}`;
+      let settled = false;
+      let timer = 0;
       const finish = (callback, value) => {
         if (settled) return;
         settled = true;
-        window.clearTimeout(settleTimer);
-        window.clearTimeout(timeout);
-        observer?.disconnect();
+        window.clearTimeout(timer);
+        document.removeEventListener('MigakuBridgeRelay--Receive', onReceive);
         activeParseCancellers.delete(cancel);
         callback(value);
       };
-      const fail = (message) => finish(reject, new Error(message));
-      const cancel = () => fail('Subtitle browser closed.');
-      const check = () => {
-        if (generation !== parseGeneration) return fail('Migaku parsing was refreshed.');
-        if (!target.isConnected) return fail('Subtitle cue is no longer available.');
-        if (!hasNativeMigakuParse(target)) {
-          window.clearTimeout(settleTimer);
-          settleTimer = 0;
-          return;
+      const cancel = () => finish(reject, new Error('Migaku parsing was refreshed.'));
+      const onReceive = (event) => {
+        const response = event.detail || {};
+        if (response.msgId !== msgId) return;
+        if (response.error) finish(reject, new Error('Migaku parser returned an error.'));
+        else {
+          migakuRelayUnavailable = false;
+          finish(resolve, response.payload);
         }
-        window.clearTimeout(settleTimer);
-        settleTimer = window.setTimeout(() => {
-          if (hasNativeMigakuParse(target)) finish(resolve, nativeMigakuTokens(target));
-          else check();
-        }, 180);
       };
-      observer = new MutationObserver(check);
-      observer.observe(target, { childList: true, subtree: true, attributes: true, characterData: true });
+      document.addEventListener('MigakuBridgeRelay--Receive', onReceive);
       activeParseCancellers.add(cancel);
-      timeout = window.setTimeout(() => fail('Migaku did not render parsed tokens for this subtitle cue.'), 20000);
-      target.dataset.smbMigakuParseState = 'waiting';
-      target.dataset.smbMigakuLanguage = language;
-      prepareNativeMigakuCueNode(target, sentence, language);
-      check();
+      timer = window.setTimeout(() => {
+        migakuRelayUnavailable = true;
+        finish(reject, new Error('Migaku parser relay is unavailable on this page.'));
+      }, timeoutMs);
+      document.dispatchEvent(new CustomEvent('MigakuBridgeRelay--Send', { detail: {
+        msgId,
+        msgKey: 'DirectToCore',
+        payload: { methodName, detail },
+      } }));
     });
+    const renderMigakuTokenResults = (target, sentence, parsedTokens, language) => {
+      if (!Array.isArray(parsedTokens) || !parsedTokens.length) throw new Error('Migaku returned no word tokens.');
+      const languageCode = String(language || '').toLowerCase().replace(/_/g, '-').split('-')[0];
+      const parts = [];
+      let cursor = 0;
+      const appendText = (text) => {
+        if (!text) return;
+        parts.push(document.createTextNode(text));
+      };
+      for (const entry of parsedTokens) {
+        const data = entry?.tokenData || {};
+        const surface = String(data.surface ?? '');
+        const start = Number(data.start);
+        if (!surface) continue;
+        const offset = Number.isInteger(start) ? start : cursor;
+        if (offset < cursor || sentence.slice(offset, offset + surface.length) !== surface) {
+          throw new Error('Migaku parser output did not match this subtitle cue.');
+        }
+        appendText(sentence.slice(cursor, offset));
+        const terms = Array.isArray(data.terms) ? data.terms : [];
+        // Migaku can return spaces and punctuation as status-bearing entries
+        // without dictionary terms. Preserve text and offsets, but avoid
+        // rendering them as false UNKNOWN words with underlines.
+        if (!terms.some((term) => term?.term) && data.unrecognized !== true) {
+          appendText(surface);
+          cursor = offset + surface.length;
+          continue;
+        }
+        const token = document.createElement('span');
+        token.className = 'migaku-token';
+        const firstTerm = terms.find((term) => term?.term) || terms[0] || {};
+        const wordInfo = entry?.wordInfo || {};
+        const setData = (name, value) => {
+          if (value !== undefined && value !== null && String(value).length) token.dataset[name] = String(value);
+        };
+        setData('mgkTerm', terms.map((term) => String(term?.term || '')).filter(Boolean).join(','));
+        setData('mgkTermReading', terms.map((term) => String(term?.reading || '')).filter(Boolean).join(','));
+        setData('mgkSurfaceReading', firstTerm.surfaceReading || '');
+        setData('mgkDictForm', wordInfo.dictForm || firstTerm.term || surface);
+        setData('mgkPartOfSpeech', wordInfo.partOfSpeech || terms.map((term) => term?.pos || '').filter(Boolean).join(','));
+        setData('mgkKnownStatus', wordInfo.knownStatus);
+        setData('mgkTracked', wordInfo.tracked === true ? 'true' : 'false');
+        setData('mgkHasCard', wordInfo.hasCard === true ? 'true' : 'false');
+        setData('mgkSecondary', wordInfo.secondary || '');
+        setData('mgkFreq', entry.frequency ?? wordInfo.freq ?? '');
+        if (entry.force?.recommended === true && Number.isFinite(entry.frequency)) token.classList.add('-mgk-recommended');
+        if (data.unrecognized === true) token.classList.add('-mgk-blacklisted');
+        if (data.forceReading === true) token.classList.add('-mgk-force-show-reading');
+        const pitch = Array.isArray(firstTerm.pitches) ? firstTerm.pitches[0] : firstTerm.pitches;
+        if (languageCode === 'ja' && typeof pitch === 'string' && pitch) token.dataset.mgkPitch = pitch.replace(/[0-9]/g, '');
+        const ruby = document.createElement('ruby');
+        ruby.className = 'migaku-ruby';
+        const reading = document.createElement('span');
+        const isMandarin = languageCode === 'zh' || languageCode === 'cmn';
+        const isCantonese = languageCode === 'yue';
+        reading.className = `migaku-reading -mgk-fragment${isMandarin || isCantonese ? ' -mgk-cn-fragment' : ''}`;
+        const readingText = String(firstTerm.surfaceReading || firstTerm.reading || '');
+        if (readingText) {
+          const rt = document.createElement('rt');
+          rt.textContent = readingText;
+          reading.append(rt);
+          ruby.append(reading);
+        } else token.classList.add('-mgk-no-readings');
+        const content = document.createElement('span');
+        content.className = 'migaku-fragment -mgk-content';
+        const visibleSurface = document.createElement('span');
+        visibleSurface.className = `migaku-surface${isMandarin || isCantonese ? ' -mgk-cn-fragment' : ''}`;
+        const numberedReading = String(firstTerm.reading || '').trim().split(/\s+/).filter(Boolean);
+        const chars = [...surface];
+        const tones = languageCode === 'zh' && numberedReading.length === chars.length
+          ? numberedReading.map((syllable) => /[1-5]$/.test(syllable) ? syllable.slice(-1) : '') : [];
+        if (tones.length && tones.every(Boolean)) {
+          chars.forEach((character, index) => {
+            const char = document.createElement('span');
+            char.dataset.mgkMandarinTone = tones[index];
+            char.textContent = character;
+            visibleSurface.append(char);
+          });
+        } else visibleSurface.textContent = surface;
+        content.append(visibleSurface);
+        const spacer = document.createElement('span');
+        spacer.className = 'migaku-spacer';
+        spacer.setAttribute('aria-hidden', 'true');
+        spacer.textContent = '\u200b';
+        content.append(spacer);
+        ruby.append(content);
+        token.append(ruby);
+        parts.push(token);
+        cursor = offset + surface.length;
+      }
+      appendText(sentence.slice(cursor));
+      target.replaceChildren(...parts);
+      const renderedSentence = [...target.childNodes].map((node) => node.nodeType === Node.ELEMENT_NODE
+        && node.classList.contains('migaku-token')
+        ? node.querySelector('.migaku-surface')?.textContent || ''
+        : node.textContent || '').join('');
+      if (renderedSentence !== sentence) throw new Error('Migaku token markup did not preserve the selected subtitle cue.');
+      target.lang = language;
+      target.classList.add('migaku-sentence', 'migaku-sentence-group', '-mgk-parsed-sentence');
+      target.dataset.smbMigakuLanguage = language;
+      target.dataset.smbMigakuParseState = 'ready';
+      target.dataset.smbMigakuStats = JSON.stringify(summarizeMigakuDomTokens([...target.querySelectorAll('.migaku-token')]));
+      applyBrowserCueFontSize(target);
+      const item = targetToItem.get(target);
+      if (item) refreshActiveOverlay(item);
+      return [...target.querySelectorAll('.migaku-token')];
+    };
     const failMigakuParse = (request, error) => {
       const { target, generation } = request;
       if (generation === parseGeneration) {
@@ -1309,7 +1729,6 @@ export function mountCuePanel(config) {
         target.dataset.smbMigakuParseState = 'error';
         target.dataset.smbMigakuParseError = message;
         parseFailures.set(target, message);
-        watchForLateMigakuParse(request);
       }
       request.reject(error);
     };
@@ -1324,18 +1743,91 @@ export function mountCuePanel(config) {
         }
       }
       const activeRequests = requests.filter((request) => request.target.isConnected && request.language);
-      const results = await Promise.allSettled(activeRequests.map(awaitNativeMigakuParse));
-      results.forEach((result, index) => {
-        const request = activeRequests[index];
-        if (result.status === 'rejected') {
-          failMigakuParse(request, result.reason);
-          return;
+      if (!activeRequests.length) return;
+      for (const request of activeRequests) {
+        request.target.dataset.smbMigakuParseState = 'waiting';
+        request.target.dataset.smbMigakuLanguage = request.language;
+      }
+      const relayRequests = [];
+      for (const request of activeRequests) {
+        if (hasNativeMigakuParse(request.target) && String(request.target.lang || '') === request.language) {
+          const tokens = nativeMigakuTokens(request.target);
+          markNativeMigakuParseReady(request, tokens);
+          request.resolve(tokens);
+        } else relayRequests.push(request);
+      }
+      if (relayRequests.length) {
+        const nativeResults = await Promise.all(relayRequests.map((request) => awaitNativeMigakuParse(request)));
+        const pendingRelayRequests = [];
+        relayRequests.forEach((request, index) => {
+          const tokens = nativeResults[index];
+          if (tokens?.length && request.generation === parseGeneration
+            && request.target.isConnected && request.target.dataset.smbMigakuLanguage === request.language) {
+            markNativeMigakuParseReady(request, tokens);
+            request.resolve(tokens);
+          } else pendingRelayRequests.push(request);
+        });
+        relayRequests.length = 0;
+        relayRequests.push(...pendingRelayRequests);
+      }
+      if (relayRequests.length && !migakuRelayUnavailable) {
+        const callMigaku = (texts) => migakuRelayRequest('EnhancedTokenProcessor_getEnhancedTokenMany', {
+          lang: relayRequests[0].language,
+          texts,
+          config: {},
+        });
+        let parsedBatch;
+        try {
+          parsedBatch = await callMigaku(relayRequests.map((request) => request.sentence));
+        } catch { parsedBatch = null; }
+        if (!Array.isArray(parsedBatch) || parsedBatch.length !== relayRequests.length) {
+          parsedBatch = await Promise.all(relayRequests.map(async (request) => {
+            let lastError;
+            for (let attempt = 0; attempt < 2; attempt += 1) {
+              try {
+                const single = await callMigaku([request.sentence]);
+                if (Array.isArray(single) && single.length === 1 && Array.isArray(single[0]) && single[0].length) return single[0];
+                lastError = new Error('Migaku returned no word tokens for this subtitle cue.');
+              } catch (error) { lastError = error; }
+              if (attempt === 0) await new Promise((resolve) => window.setTimeout(resolve, 250));
+            }
+            return { error: lastError || new Error('Migaku parser returned an invalid result.') };
+          }));
+        } else {
+          parsedBatch = await Promise.all(parsedBatch.map(async (tokens, index) => {
+            if (Array.isArray(tokens) && tokens.length) return tokens;
+            const request = relayRequests[index];
+            let lastError = new Error('Migaku returned no word tokens for this subtitle cue.');
+            for (let attempt = 0; attempt < 2; attempt += 1) {
+              if (attempt) await new Promise((resolve) => window.setTimeout(resolve, 250));
+              try {
+                const single = await callMigaku([request.sentence]);
+                if (Array.isArray(single) && single.length === 1 && Array.isArray(single[0]) && single[0].length) return single[0];
+              } catch (error) { lastError = error; }
+            }
+            return { error: lastError };
+          }));
         }
-        const { target, language } = request;
-        const tokens = result.value;
-        markNativeMigakuParseReady(request, tokens);
-        request.resolve(tokens);
-      });
+        relayRequests.forEach((request, index) => {
+          const result = parsedBatch[index];
+          if (result?.error) {
+            failMigakuParse(request, result.error);
+            return;
+          }
+          if (!Array.isArray(result) || !result.length) {
+            failMigakuParse(request, new Error('Migaku returned no word tokens for this subtitle cue.'));
+            return;
+          }
+          try {
+            const tokens = renderMigakuTokenResults(request.target, request.sentence, result, request.language);
+            parseFailures.delete(request.target);
+            delete request.target.dataset.smbMigakuParseError;
+            request.resolve(tokens);
+          } catch (error) { failMigakuParse(request, error); }
+        });
+      } else if (relayRequests.length) {
+        for (const request of relayRequests) failMigakuParse(request, new Error('Migaku did not parse this subtitle on the current page.'));
+      }
       updateParserStatus();
       if (statusFilter.has(filterSelect.value)) refreshCueList();
     };
@@ -1374,8 +1866,14 @@ export function mountCuePanel(config) {
     ensureMigakuTokens = (item, { priority = false, visibilityDriven = false } = {}) => {
       const target = item.target;
       mountCueText(item);
-      const sentence = normalizeText(item.row.target);
-      const language = String(document.getElementById('MigakuShadowDom')?.getAttribute('data-mgk-lang-selected') || migakuLanguage || '');
+      const sentence = cueText(item.row.target);
+      if (!sentence) {
+        target.replaceChildren();
+        target.dataset.smbMigakuParseState = 'empty-after-filter';
+        target.dataset.smbMigakuTextState = 'mounted';
+        return Promise.resolve([]);
+      }
+      const language = String(migakuLanguage || document.getElementById('MigakuShadowDom')?.getAttribute('data-mgk-lang-selected') || '');
       if (!language) return Promise.reject(new Error('Waiting for Migaku to select a language.'));
       if (target.dataset.smbMigakuParseState === 'ready' && target.dataset.smbMigakuLanguage === language) {
         return Promise.resolve(nativeMigakuTokens(target));
@@ -1394,7 +1892,7 @@ export function mountCuePanel(config) {
       const pending = parseResults.get(target);
       if (pending) {
         const request = parseRequests.get(target);
-        if (request && (!visibilityDriven || priority)) request.visibilityDriven = false;
+        if (request && !visibilityDriven) request.visibilityDriven = false;
         if (priority) {
           const queuedIndex = parseQueue.findIndex((request) => request.target === target);
           if (queuedIndex > 0) parseQueue.unshift(parseQueue.splice(queuedIndex, 1)[0]);
@@ -1406,7 +1904,7 @@ export function mountCuePanel(config) {
       const promise = new Promise((resolve, reject) => {
         target.dataset.smbMigakuParseState = 'queued';
         queuedRequest = { item, target, language, sentence, generation, resolve, reject,
-          visibilityDriven: visibilityDriven && !priority };
+          visibilityDriven };
         parseRequests.set(target, queuedRequest);
         if (priority) parseQueue.unshift(queuedRequest);
         else parseQueue.push(queuedRequest);
@@ -1418,8 +1916,20 @@ export function mountCuePanel(config) {
       parseResults.set(target, promise);
       return promise;
     };
-    const parseLookAheadPx = Math.round(Math.min(180, Math.max(80,
-      (window.visualViewport?.height || window.innerHeight || 800) * 0.08)));
+    const parseViewportHeight = window.visualViewport?.height || window.innerHeight || 800;
+    // mountCuePanel is serialized into the Stremio page, so keep this helper
+    // local instead of closing over the module-level testable equivalent.
+    const getParsePrefetchMargins = (height, direction) => {
+      const viewportHeight = Number.isFinite(height) && height > 0 ? height : 800;
+      const ahead = Math.round(Math.min(4800, Math.max(1200, viewportHeight * 3.5)));
+      const behind = Math.round(Math.min(1200, Math.max(240, viewportHeight * 0.75)));
+      return direction === 'up'
+        ? { top: ahead, bottom: behind }
+        : { top: behind, bottom: ahead };
+    };
+    let parseScrollDirection = 'down';
+    let parseDirectionAnchor = Number(list.scrollTop) || 0;
+    let parsePrefetchMargins = getParsePrefetchMargins(parseViewportHeight, parseScrollDirection);
     migakuMarkerObserver = typeof MutationObserver === 'function'
       ? new MutationObserver((records) => {
         if (filterSelect.value !== 'recommended') return;
@@ -1433,8 +1943,7 @@ export function mountCuePanel(config) {
     migakuMarkerObserver?.observe(list, {
       attributes: true, attributeFilter: ['class'], attributeOldValue: true, subtree: true,
     });
-    parserVisibilityObserver = typeof IntersectionObserver === 'function'
-      ? new IntersectionObserver((entries) => {
+    const handleParserVisibilityEntries = (entries) => {
         for (const entry of entries) {
           const item = targetToItem.get(entry.target);
           if (!item) continue;
@@ -1446,17 +1955,70 @@ export function mountCuePanel(config) {
           mountCueText(item);
           void ensureMigakuTokens(item, { visibilityDriven: true }).catch(() => {});
         }
-      }, { root: list, rootMargin: `${parseLookAheadPx}px 0px`, threshold: 0.01 })
+      };
+    const resetParserVisibilityObserver = () => {
+      if (typeof IntersectionObserver !== 'function') return;
+      nearViewportItems.clear();
+      parserVisibilityObserver?.disconnect();
+      parserVisibilityObserver = new IntersectionObserver(handleParserVisibilityEntries, {
+        root: list,
+        rootMargin: `${parsePrefetchMargins.top}px 0px ${parsePrefetchMargins.bottom}px 0px`,
+        threshold: 0.01,
+      });
+      for (const item of elements) parserVisibilityObserver.observe(item.target);
+    };
+    const updateParsePrefetchDirection = () => {
+      const scrollTop = Number(list.scrollTop) || 0;
+      const delta = scrollTop - parseDirectionAnchor;
+      const directionThreshold = Math.max(36, parseViewportHeight * 0.05);
+      if (Math.abs(delta) < directionThreshold) return;
+      parseDirectionAnchor = scrollTop;
+      const nextDirection = delta > 0 ? 'down' : 'up';
+      if (nextDirection === parseScrollDirection) return;
+      parseScrollDirection = nextDirection;
+      parsePrefetchMargins = getParsePrefetchMargins(parseViewportHeight, parseScrollDirection);
+      resetParserVisibilityObserver();
+    };
+    if (typeof IntersectionObserver === 'function') {
+      resetParserVisibilityObserver();
+      list.addEventListener('scroll', updateParsePrefetchDirection, { passive: true });
+    }
+    parserVisibleObserver = typeof IntersectionObserver === 'function'
+      ? new IntersectionObserver((entries) => {
+        const visibleEntries = entries
+          .filter((entry) => entry.isIntersecting)
+          .sort((a, b) => b.boundingClientRect.top - a.boundingClientRect.top);
+        for (const entry of entries) {
+          const item = targetToItem.get(entry.target);
+          if (!item) continue;
+          if (!entry.isIntersecting) visibleViewportItems.delete(item);
+        }
+        for (const entry of visibleEntries) {
+          const item = targetToItem.get(entry.target);
+          if (!item) continue;
+          visibleViewportItems.add(item);
+          nearViewportItems.add(item);
+          mountCueText(item);
+          // Priority queueing lets rows already prefetched offscreen move ahead
+          // of farther rows as soon as they enter the real viewport.
+          void ensureMigakuTokens(item, { priority: true, visibilityDriven: true }).catch(() => {});
+        }
+      }, { root: list, rootMargin: '0px', threshold: 0.01 })
       : null;
     cancelMigakuParser = () => {
+      window.clearTimeout(automaticMigakuRetryTimer);
+      automaticMigakuRetryTimer = 0;
       parserVisibilityObserver?.disconnect();
       parserVisibilityObserver = null;
+      parserVisibleObserver?.disconnect();
+      parserVisibleObserver = null;
+      list.removeEventListener('scroll', updateParsePrefetchDirection);
+      visibleViewportItems.clear();
       migakuMarkerObserver?.disconnect();
       migakuMarkerObserver = null;
       window.clearTimeout(parserFlushTimer);
       window.clearTimeout(parseBatchTimer);
       parseBatchTimer = 0;
-      clearLateParseObservers();
       parseGeneration += 1;
       for (const cancel of [...activeParseCancellers]) cancel();
       if (cueListRefreshFrame) window.cancelAnimationFrame(cueListRefreshFrame);
@@ -1466,19 +2028,23 @@ export function mountCuePanel(config) {
       parseRequests.clear();
     };
     if (parserVisibilityObserver) {
-      for (const item of elements) parserVisibilityObserver.observe(item.target);
+      for (const item of elements) parserVisibleObserver?.observe(item.target);
     } else {
       for (const item of elements.slice(0, 12)) void ensureMigakuTokens(item).catch(() => {});
     }
     const visibleCueItems = () => {
-      if (nearViewportItems.size) return [...nearViewportItems];
+      if (visibleViewportItems.size) return [...visibleViewportItems];
       // Observer delivers its initial visibility entries asynchronously.
       return elements.slice(0, Math.min(12, elements.length));
     };
     retryMigakuParsing = () => {
       ensureMigakuLanguageWatch();
+      window.clearTimeout(automaticMigakuRetryTimer);
+      automaticMigakuRetryTimer = 0;
       parseGeneration += 1;
-      clearLateParseObservers();
+      // A timeout is scoped to this mount attempt. Explicit retry must re-probe
+      // Migaku's receiver instead of leaving this page permanently disabled.
+      migakuRelayUnavailable = false;
       window.clearTimeout(parseBatchTimer);
       parseBatchTimer = 0;
       for (const cancel of [...activeParseCancellers]) cancel();
@@ -1486,9 +2052,10 @@ export function mountCuePanel(config) {
       parseResults.clear();
       parseRequests.clear();
       parseFailures.clear();
+      parserWarningMessage = '';
       status.textContent = '';
       delete status.dataset.tone;
-      delete status.dataset.smbParserWarning;
+      syncParserAlert();
       updateParserStatus();
       for (const item of elements) {
         item.target.replaceChildren();
@@ -1498,7 +2065,9 @@ export function mountCuePanel(config) {
         delete item.target.dataset.smbMigakuParseError;
         item.target.lang = migakuLanguage;
       }
-      refreshOverlaySentence(activeOverlaySentence, active?.id || '', true);
+      // Keep the current subtitle visible as plain source text while Migaku
+      // reparses. If the relay fails, the user still sees the cue on screen.
+      if (active) renderOnScreenSubtitle(active);
       const parseItems = visibleCueItems().filter((item) => item !== active);
       if (active) parseItems.unshift(active);
       for (const item of parseItems) {
@@ -1506,17 +2075,17 @@ export function mountCuePanel(config) {
           priority: item === active,
           visibilityDriven: item !== active && Boolean(parserVisibilityObserver),
         })
-          .then(() => { if (item === active) promoteParsedCueToOverlay(item); })
           .catch(() => {});
       }
-      syncSubtitleOverlayPosition();
     };
 
     const syncMigakuLanguage = (host) => {
       const selectedLanguage = host?.getAttribute('data-mgk-lang-selected') || '';
-      if (selectedLanguage === migakuLanguage) return;
-      migakuLanguage = selectedLanguage;
-      subtitleOverlay.lang = migakuLanguage;
+      const nextLanguage = trackLanguage || selectedLanguage;
+      const nextSource = trackLanguage ? 'track' : selectedLanguage ? 'migaku' : '';
+      if (nextLanguage === migakuLanguage && nextSource === migakuLanguageSource) return;
+      migakuLanguage = nextLanguage;
+      migakuLanguageSource = nextSource;
       for (const item of elements) {
         item.card.lang = migakuLanguage;
         item.target.lang = migakuLanguage;
@@ -1565,7 +2134,135 @@ export function mountCuePanel(config) {
   let scrollTimer;
   let followPlayback = true;
   let autoHideToolbar = true;
+  let subtitleVerticalOffsetPercent = 0;
   const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  let overlayLayoutFrame = 0;
+  const syncSubtitleOverlayPosition = () => {
+    if (!subtitleOverlay.isConnected) return;
+    const videoBounds = video.getBoundingClientRect();
+    if (videoBounds.width < 32 || videoBounds.height < 32) {
+      subtitleOverlay.hidden = true;
+      return;
+    }
+    const controls = playerRoot.querySelector('[class*="control-bar-layer"]');
+    const controlsStyle = controls ? getComputedStyle(controls) : null;
+    const controlsVisible = controls && controlsStyle?.display !== 'none'
+      && controlsStyle?.visibility !== 'hidden' && Number(controlsStyle?.opacity ?? 1) > 0.05;
+    const controlTops = controlsVisible ? [...controls.querySelectorAll('button,[role="button"],input')]
+      .flatMap((element) => {
+        const rect = element.getBoundingClientRect();
+        const style = getComputedStyle(element);
+        return rect.width > 0 && rect.height > 0 && style.display !== 'none' && style.visibility !== 'hidden'
+          && Number(style.opacity || 1) > 0.05 && rect.top > videoBounds.top + videoBounds.height * 0.5
+          && rect.top < videoBounds.bottom ? [rect.top] : [];
+      }) : [];
+    const controlsBounds = controlsVisible ? controls.getBoundingClientRect() : null;
+    const controlsTop = controlTops.length ? Math.min(...controlTops)
+      : controlsBounds?.width > 0 && controlsBounds?.height > 0 ? controlsBounds.top : videoBounds.bottom;
+    const margin = Math.max(8, Math.min(22, videoBounds.height * 0.025));
+    let captionTop = null;
+    if (location.hostname === 'web.stremio.com') {
+      // Stremio's native caption layer is an absolutely positioned sibling of
+      // the video with generated classes. Search the video wrapper, not the
+      // full player tree (which also contains thousands of cue-browser nodes).
+      // Detect its bounds instead of hard-coding generated classes.
+      const captionRoot = video.parentElement || playerRoot;
+      for (const element of captionRoot.querySelectorAll('div')) {
+        if (element === uiHost || element.contains(uiHost) || uiHost.contains(element)) continue;
+        const text = element.textContent?.trim() || '';
+        if (!text || text.length > 240) continue;
+        const bounds = element.getBoundingClientRect();
+        if (bounds.width < videoBounds.width * 0.55 || bounds.height < 24
+          || bounds.height > videoBounds.height * 0.25
+          || bounds.top < videoBounds.top + videoBounds.height * 0.62
+          || bounds.bottom > videoBounds.bottom + 4) continue;
+        const style = getComputedStyle(element);
+        if (style.position !== 'absolute' || style.display === 'none'
+          || style.visibility === 'hidden' || Number(style.opacity || 1) < 0.05) continue;
+        captionTop = captionTop === null ? bounds.top : Math.min(captionTop, bounds.top);
+      }
+    }
+    const baseBottom = Math.min(videoBounds.bottom - margin,
+      controlsVisible ? controlsTop - margin : videoBounds.bottom - margin);
+    const captionLimitedBottom = Number.isFinite(captionTop)
+      ? Math.min(baseBottom, captionTop - margin)
+      : baseBottom;
+    const verticalOffset = videoBounds.height * subtitleVerticalOffsetPercent / 100;
+    const bottomLimit = controlsVisible ? controlsTop - margin : videoBounds.bottom - margin;
+    const safeBottomLimit = Number.isFinite(captionTop) ? Math.min(bottomLimit, captionTop - margin) : bottomLimit;
+    const bottom = Math.max(videoBounds.top + margin + 24,
+      Math.min(captionLimitedBottom + verticalOffset, safeBottomLimit));
+    const availableHeight = Math.max(0, bottom - videoBounds.top - margin);
+    if (availableHeight < 24) {
+      subtitleOverlay.hidden = true;
+      return;
+    }
+    // Geometry updates can happen between cues. Do not turn the empty overlay
+    // into a tiny visible box; only an active cue may expose it.
+    subtitleOverlay.hidden = !active;
+    subtitleOverlay.style.left = `${videoBounds.left + videoBounds.width / 2}px`;
+    subtitleOverlay.style.maxWidth = `${Math.min(1100, videoBounds.width * 0.9)}px`;
+    subtitleOverlay.style.maxHeight = `${Math.min(videoBounds.height * 0.38, availableHeight)}px`;
+    subtitleOverlay.style.fontSize = `${Math.min(40, Math.max(18, Math.min(videoBounds.width * 0.04, videoBounds.height * 0.065)))}px`;
+    subtitleOverlay.style.top = `${bottom}px`;
+  };
+  const scheduleSubtitleOverlayPosition = () => {
+    if (overlayLayoutFrame) return;
+    overlayLayoutFrame = window.requestAnimationFrame(() => {
+      overlayLayoutFrame = 0;
+      syncSubtitleOverlayPosition();
+    });
+  };
+  const renderOnScreenSubtitle = (cue) => {
+    if (!cue) {
+      subtitleOverlay.hidden = true;
+      return;
+    }
+    const parsedReady = cue.target.dataset.smbMigakuParseState === 'ready'
+      && cue.target.dataset.smbMigakuLanguage === migakuLanguage;
+    let visibleTarget;
+    if (parsedReady) {
+      visibleTarget = cue.target.cloneNode(true);
+      visibleTarget.classList.remove('smb-target');
+      visibleTarget.classList.add('smb-overlay-target');
+      visibleTarget.style.removeProperty('font-size');
+      for (const attribute of [...visibleTarget.attributes]) {
+        if (attribute.name.startsWith('data-smb-')) visibleTarget.removeAttribute(attribute.name);
+      }
+    } else {
+      // Keep subtitles visible while Migaku initializes or retries. This is
+      // plain source text only; Migaku remains the sole parser and replaces it
+      // with its parsed DOM once that result is ready.
+      visibleTarget = document.createElement('span');
+      visibleTarget.className = 'smb-overlay-target notranslate';
+      visibleTarget.setAttribute('translate', 'no');
+      visibleTarget.textContent = cueText(cue.row.target);
+    }
+    visibleTarget.removeAttribute('id');
+    visibleTarget.querySelectorAll('[id]').forEach((element) => element.removeAttribute('id'));
+    overlayTarget.replaceWith(visibleTarget);
+    overlayTarget = visibleTarget;
+    overlayTarget.lang = migakuLanguage;
+    overlaySecondary.textContent = secondaryInput.checked ? normalizeText(cue.row.secondary) : '';
+    overlaySecondary.hidden = !overlaySecondary.textContent;
+    subtitleOverlay.hidden = false;
+    syncSubtitleOverlayPosition();
+  };
+  refreshActiveOverlay = (cue) => {
+    if (cue === active) renderOnScreenSubtitle(cue);
+  };
+  subtitleOverlay.addEventListener('click', (event) => {
+    const clicked = event.composedPath().find((node) => node?.nodeType === 1
+      && node.classList?.contains('migaku-token'));
+    if (!clicked || !active) return;
+    const visibleTokens = [...overlayTarget.querySelectorAll('.migaku-token')];
+    const index = visibleTokens.indexOf(clicked);
+    const sourceToken = active.target.querySelectorAll('.migaku-token')[index];
+    if (!sourceToken) return;
+    event.preventDefault();
+    event.stopPropagation();
+    sourceToken.click();
+  });
   const scrollCurrent = () => {
     const cue = playbackCue || active;
     if (!cue || panel.hidden) return;
@@ -1575,156 +2272,33 @@ export function mountCuePanel(config) {
     else if (cueBounds.bottom > listBounds.bottom) list.scrollTop += cueBounds.bottom - listBounds.bottom;
     syncReturnButtonVisibility();
   };
-  const getRenderedVideoBounds = () => {
-    const rect = video.getBoundingClientRect();
-    const aspect = video.videoWidth > 0 && video.videoHeight > 0
-      ? video.videoWidth / video.videoHeight : 0;
-    const fit = getComputedStyle(video).objectFit;
-    if (!rect.width || !rect.height || !Number.isFinite(aspect) || aspect <= 0
-      || !['contain', 'scale-down'].includes(fit)) {
-      return { left: rect.left, top: rect.top, width: rect.width, height: rect.height,
-        right: rect.right, bottom: rect.bottom };
-    }
-    let width = rect.width;
-    let height = rect.height;
-    if (width / height > aspect) width = height * aspect;
-    else height = width / aspect;
-    if (fit === 'scale-down') {
-      const scale = Math.min(1, width / video.videoWidth, height / video.videoHeight);
-      width = video.videoWidth * scale;
-      height = video.videoHeight * scale;
-    }
-    const left = rect.left + (rect.width - width) / 2;
-    const top = rect.top + (rect.height - height) / 2;
-    return { left, top, width, height, right: left + width, bottom: top + height };
-  };
-  const syncSubtitleOverlayPosition = () => {
-    if (!subtitleOverlay.isConnected) return;
-    const ensureCaptionTextSize = (element) => {
-      if (element.style.getPropertyValue('font-size') !== 'inherit'
-        || element.style.getPropertyPriority('font-size') !== 'important') {
-        element.style.setProperty('font-size', 'inherit', 'important');
-      }
-      if (element.style.getPropertyValue('line-height') !== 'inherit'
-        || element.style.getPropertyPriority('line-height') !== 'important') {
-        element.style.setProperty('line-height', 'inherit', 'important');
-      }
-    };
-    for (const element of subtitleOverlay.querySelectorAll(
-      '.smb-overlay-target,.smb-overlay-target .migaku-token,.smb-overlay-target .migaku-ruby,.smb-overlay-target .migaku-surface,.smb-overlay-target .migaku-surface *',
-    )) {
-      ensureCaptionTextSize(element);
-    }
-    const playerBounds = playerRoot.getBoundingClientRect();
-    const videoBounds = getRenderedVideoBounds();
-    if (!videoBounds.width || !videoBounds.height) return;
-    const scaleX = playerRoot.offsetWidth > 0 ? playerBounds.width / playerRoot.offsetWidth : 1;
-    const scaleY = playerRoot.offsetHeight > 0 ? playerBounds.height / playerRoot.offsetHeight : 1;
-    const cssScaleX = Number.isFinite(scaleX) && scaleX > 0 ? scaleX : 1;
-    const cssScaleY = Number.isFinite(scaleY) && scaleY > 0 ? scaleY : 1;
-    subtitleOverlay.style.left = `${(videoBounds.left - playerBounds.left + videoBounds.width / 2) / cssScaleX}px`;
-    subtitleOverlay.style.maxWidth = `${Math.min(1100, Math.max(0, videoBounds.width * 0.88)) / cssScaleX}px`;
-    const automaticOverlayFontSize = Math.min(72, Math.max(18,
-      Math.min(videoBounds.width * 0.052, videoBounds.height * 0.085)));
-    subtitleOverlay.style.fontSize = `${(subtitleOverlayFontSize || automaticOverlayFontSize) / cssScaleY}px`;
-    const controlsElement = playerRoot.querySelector('[class*="control-bar-layer"]');
-    const controlsStyle = controlsElement && getComputedStyle(controlsElement);
-    const controlsLayerVisible = controlsElement && controlsStyle?.display !== 'none'
-      && controlsStyle?.visibility !== 'hidden'
-      && Number(controlsStyle?.opacity ?? 1) > 0.05;
-    const controlsBounds = controlsElement?.getBoundingClientRect();
-    const controlsLayerHasBounds = controlsLayerVisible && controlsBounds?.width > 0
-      && controlsBounds.height > 0 && controlsBounds.height < videoBounds.height * 0.35
-      && controlsBounds.bottom > videoBounds.top + videoBounds.height * 0.5
-      && controlsBounds.top < videoBounds.bottom;
-    const visibleControlTops = controlsLayerVisible
-      ? [...controlsElement.querySelectorAll('button,[role="button"],input')].flatMap((control) => {
-        const rect = control.getBoundingClientRect();
-        const style = getComputedStyle(control);
-        const visible = rect.width > 0 && rect.height > 0 && style.display !== 'none'
-          && style.visibility !== 'hidden' && Number(style.opacity || 1) > 0.05
-          && rect.bottom > videoBounds.top + videoBounds.height * 0.5
-          && rect.top < videoBounds.bottom;
-        return visible ? [rect.top] : [];
-      }) : [];
-    const controlsTop = visibleControlTops.length
-      ? Math.min(...visibleControlTops)
-      : controlsLayerHasBounds ? controlsBounds.top : videoBounds.bottom;
-    const safeMargin = Math.max(6, Math.min(22, videoBounds.height * 0.025));
-    const availableHeight = Math.max(0, controlsTop - videoBounds.top - safeMargin * 2);
-    subtitleOverlay.style.maxHeight = `${Math.max(0, Math.min(videoBounds.height * 0.42, availableHeight)) / cssScaleY}px`;
-    subtitleOverlay.style.overflowY = availableHeight < videoBounds.height * 0.2 ? 'auto' : 'hidden';
-    const overlayHeight = subtitleOverlay.getBoundingClientRect().height;
-    const controlsVisible = controlsLayerHasBounds;
-    const safeControlsTop = controlsVisible ? controlsTop : videoBounds.bottom;
-    const preferredBottom = Math.min(videoBounds.bottom - safeMargin, safeControlsTop - safeMargin);
-    const overlayBottom = Math.max(videoBounds.top + overlayHeight + safeMargin, preferredBottom);
-    subtitleOverlay.style.top = `${(overlayBottom - playerBounds.top) / cssScaleY}px`;
-  };
-  const overlayParserObserver = new MutationObserver(() => {
-    if (overlayTarget.classList.contains('-mgk-parsed-sentence')) syncSubtitleOverlayPosition();
-  });
-  refreshOverlaySentence = (sentence, cueId = '', force = false) => {
-    const normalizedSentence = normalizeText(sentence);
-    if (normalizedSentence === activeOverlaySentence && overlayTarget.isConnected
-      && overlayTarget.lang === migakuLanguage && (!cueId || overlayTarget.dataset.smbCueId === cueId) && !force) return;
-    activeOverlaySentence = normalizedSentence;
-    const nextTarget = document.createElement('span');
-    nextTarget.className = 'smb-overlay-target';
-    nextTarget.lang = migakuLanguage;
-    nextTarget.dataset.smbCueId = cueId;
-    nextTarget.textContent = activeOverlaySentence;
-    overlayParserObserver.disconnect();
-    overlayTarget.replaceWith(nextTarget);
-    overlayTarget = nextTarget;
-    overlayParserObserver.observe(overlayTarget, {
-      attributes: true, attributeFilter: ['class'], childList: true, characterData: true, subtree: true,
+  let followScrollRevision = 0;
+  const scheduleFollowPlaybackScroll = () => {
+    const revision = ++followScrollRevision;
+    let settledFrames = 0;
+    const waitForLayout = () => window.requestAnimationFrame(() => {
+      if (revision !== followScrollRevision || !followPlayback || panel.hidden || !panel.isConnected) return;
+      settledFrames += 1;
+      if (settledFrames < 3) waitForLayout();
+      else scrollCurrent();
     });
-    syncSubtitleOverlayPosition();
-  };
-  promoteParsedCueToOverlay = (cue) => {
-    const source = cue?.target;
-    const tokens = source?.querySelectorAll?.('.migaku-token');
-    if (!source?.classList?.contains('-mgk-parsed-sentence')
-      || source.dataset.smbMigakuLanguage !== migakuLanguage
-      || ![...(tokens || [])].some((token) => token.hasAttribute('data-mgk-known-status'))) return false;
-    if (overlayTarget.dataset.smbCueId === cue.id
-      && overlayTarget.classList.contains('-mgk-parsed-sentence')) return true;
-    const nextTarget = source.cloneNode(true);
-    nextTarget.classList.remove('smb-target');
-    nextTarget.classList.add('smb-overlay-target');
-    nextTarget.lang = migakuLanguage;
-    nextTarget.dataset.smbCueId = cue.id;
-    nextTarget.style.removeProperty('font-size');
-    nextTarget.style.removeProperty('line-height');
-    overlayParserObserver.disconnect();
-    overlayTarget.replaceWith(nextTarget);
-    overlayTarget = nextTarget;
-    activeOverlaySentence = normalizeText(cue.row.target);
-    overlayParserObserver.observe(overlayTarget, {
-      attributes: true, attributeFilter: ['class'], childList: true, characterData: true, subtree: true,
-    });
-    syncSubtitleOverlayPosition();
-    return true;
+    waitForLayout();
   };
   const setActiveCue = (cue) => {
     if (cue === active) return;
     active?.card.removeAttribute('aria-current');
     active?.card.removeAttribute('data-current');
     active = cue;
-    refreshOverlaySentence(cue?.row?.target || '', cue?.id || '');
-    overlaySecondary.textContent = cue && secondaryInput.checked ? normalizeText(cue.row.secondary) : '';
-    overlaySecondary.hidden = !overlaySecondary.textContent;
-    subtitleOverlay.hidden = !cue;
-    syncSubtitleOverlayPosition();
     if (active) {
-      void ensureMigakuTokens(active, { priority: true })
-        .then(() => { if (active === cue) promoteParsedCueToOverlay(cue); })
-        .catch(() => {});
+      const selectedCue = active;
+      renderOnScreenSubtitle(selectedCue);
+      void ensureMigakuTokens(selectedCue, { priority: true })
+        .then(() => refreshActiveOverlay(selectedCue))
+        .catch(() => { if (active === selectedCue) renderOnScreenSubtitle(selectedCue); });
       active.card.setAttribute('aria-current', 'true');
       active.card.dataset.current = 'true';
       if (followPlayback) scrollCurrent();
-    }
+    } else subtitleOverlay.hidden = true;
     syncReturnButtonVisibility();
   };
   const prefixMaxEnd = [];
@@ -1784,33 +2358,153 @@ export function mountCuePanel(config) {
   };
   const videoLayer = video.closest('[class*="video-container"]') || video.parentElement;
   const controlBarLayer = playerRoot.querySelector('[class*="control-bar-layer"]');
-  const layoutLayers = [videoLayer, controlBarLayer].filter(Boolean);
+  const crunchyrollTimeline = config.layoutMode === 'video-adjacent'
+    ? playerRoot.querySelector('.timeline-container') : null;
+  const crunchyrollControlsLayer = crunchyrollTimeline?.parentElement?.parentElement?.parentElement?.parentElement || null;
+  const layoutLayers = [...new Set([playerRoot, videoLayer, controlBarLayer, crunchyrollControlsLayer].filter(Boolean))];
   const layoutBaseline = new Map(layoutLayers.map((layer) => [layer, Object.fromEntries(
     ['position', 'left', 'right', 'top', 'bottom', 'width', 'height'].map((property) => [property, layer.style.getPropertyValue(property)]),
   )]));
+  let layoutBaselinePlayerRect = playerRoot.getBoundingClientRect();
+  let layoutBaselineViewport = { width: window.innerWidth, height: window.innerHeight };
+  let videoLayoutApplied = false;
+  const restoreVideoLayout = () => {
+    for (const [layer, properties] of layoutBaseline) {
+      for (const [property, value] of Object.entries(properties)) {
+        if (value) layer.style.setProperty(property, value);
+        else layer.style.removeProperty(property);
+      }
+    }
+  };
   let subtitleOffsetMs = 0;
   let subtitleFontSize = 0;
-  let subtitleOverlayFontSize = 0;
   let railWidth = 500;
+  let panelWidthControlEnabled = false;
+  let updatePanelWidthControls = () => {};
   let orientationMode = 'auto';
   let bottomPanelHeightPercent = 30;
-  const setSplitLayout = (opened) => {
+  const applySplitLayout = (opened) => {
+    if (window.innerWidth !== layoutBaselineViewport.width || window.innerHeight !== layoutBaselineViewport.height) {
+      if (videoLayoutApplied) {
+        restoreVideoLayout();
+        videoLayoutApplied = false;
+      }
+      layoutBaselinePlayerRect = playerRoot.getBoundingClientRect();
+      layoutBaselineViewport = { width: window.innerWidth, height: window.innerHeight };
+    }
     const bounds = playerRoot.getBoundingClientRect();
     if (!opened) {
-      for (const [layer, properties] of layoutBaseline) {
-        for (const [property, value] of Object.entries(properties)) {
-          if (value) layer.style.setProperty(property, value);
-          else layer.style.removeProperty(property);
-        }
-      }
+      updatePanelWidthControls(false);
+      restoreVideoLayout();
+      videoLayoutApplied = false;
+      if (panel.parentElement !== uiHost) uiHost.append(panel);
       panel.style.cssText = '';
       delete panel.dataset.layoutOrientation;
       delete panel.dataset.narrowSide;
       return;
     }
+    if (config.layoutMode === 'video-adjacent') {
+      const viewport = { width: window.innerWidth, height: window.innerHeight };
+      const fullscreenRoot = document.fullscreenElement;
+      const panelRoot = fullscreenRoot && fullscreenRoot !== document.documentElement
+        && fullscreenRoot !== document.body ? fullscreenRoot : document.body;
+      const overlay = crunchyrollOverlayBounds(viewport, railWidth);
+      const playerSplit = overlay && !documentFullscreen
+        ? crunchyrollFullscreenSplit(viewport, railWidth)
+        : null;
+      // The video layer itself shrinks in side mode. Base split geometry on
+      // the unmodified player rectangle so ResizeObserver cannot alternate
+      // between the original letterbox gap and the resized player width.
+      const playerRect = videoLayoutApplied ? layoutBaselinePlayerRect : playerRoot.getBoundingClientRect();
+      const canReservePlayerWidth = playerSplit
+        && playerRect.width >= playerSplit.playerWidth + 32
+        && playerRect.right >= playerSplit.panelLeft + 280;
+      let adjacent = adjacentPanelBounds(video.getBoundingClientRect(), viewport, {
+        width: video.videoWidth,
+        height: video.videoHeight,
+      }, railWidth);
+      // After the first split, the resized video itself appears to leave a
+      // right-side gap. Keep the player split authoritative on later
+      // ResizeObserver passes instead of restoring the baseline layout.
+      // Prefer a real player split whenever the available letterbox gap is
+      // narrower than the requested rail. Otherwise the width stepper only
+      // changes the preferred value while the panel remains pinned to the
+      // old gap, making the setting appear inert.
+      if (canReservePlayerWidth && (videoLayoutApplied || !adjacent
+        || adjacent.width < playerSplit.panelWidth)) {
+        updatePanelWidthControls(true);
+        if (panel.parentElement !== panelRoot) panelRoot.append(panel);
+        panel.dataset.layoutOrientation = 'side';
+        panel.dataset.narrowSide = String(playerSplit.panelWidth < 360);
+        syncParserAlert();
+        const fontSize = subtitleFontSize || Math.min(64, Math.max(32, playerSplit.panelWidth * 0.1));
+        const secondaryFontSize = Math.max(12, Math.min(16, fontSize * 0.72));
+        videoLayer.style.setProperty('position', 'absolute');
+        videoLayer.style.setProperty('left', '0');
+        const reservedWidth = Math.max(0, playerRect.right - playerSplit.panelLeft);
+        videoLayer.style.setProperty('right', `${reservedWidth}px`);
+        videoLayer.style.setProperty('top', '0');
+        videoLayer.style.setProperty('bottom', '0');
+        videoLayer.style.setProperty('width', 'auto');
+        videoLayer.style.setProperty('height', '100%');
+        if (crunchyrollControlsLayer) {
+          crunchyrollControlsLayer.style.setProperty('width', `${playerSplit.panelLeft - playerRect.left}px`);
+        }
+        videoLayoutApplied = true;
+        const panelTop = adjacent?.top ?? Math.max(0, Math.floor(playerRect.top));
+        const panelHeight = adjacent?.height ?? Math.floor(Math.min(playerRect.bottom, viewport.height) - panelTop);
+        panel.style.cssText = `position:fixed;inset:auto;left:${playerSplit.panelLeft}px;top:${panelTop}px;width:${playerSplit.panelWidth}px;height:${panelHeight}px;min-width:0;z-index:2147483646;--smb-target-font-size:${fontSize}px;--smb-secondary-font-size:${secondaryFontSize}px;`;
+        syncBrowserCueFontSizes(fontSize);
+        return;
+      }
+      if (videoLayoutApplied) {
+        restoreVideoLayout();
+        videoLayoutApplied = false;
+        adjacent = adjacentPanelBounds(video.getBoundingClientRect(), viewport, {
+          width: video.videoWidth,
+          height: video.videoHeight,
+        }, railWidth);
+      }
+      if (adjacent) {
+        updatePanelWidthControls(true);
+        if (panel.parentElement !== panelRoot) panelRoot.append(panel);
+        panel.dataset.layoutOrientation = 'side';
+        panel.dataset.narrowSide = String(adjacent.width < 360);
+        syncParserAlert();
+        const fontSize = subtitleFontSize || Math.min(64, Math.max(32, adjacent.width * 0.1));
+        const secondaryFontSize = Math.max(12, Math.min(16, fontSize * 0.72));
+        panel.style.cssText = `position:fixed;inset:auto;left:${adjacent.left}px;top:${adjacent.top}px;width:${adjacent.width}px;height:${adjacent.height}px;min-width:0;z-index:2147483646;--smb-target-font-size:${fontSize}px;--smb-secondary-font-size:${secondaryFontSize}px;`;
+        syncBrowserCueFontSizes(fontSize);
+        return;
+      }
+      // Crunchyroll often fills the viewport or enters element-fullscreen. Keep
+      // its player and control bar untouched; use a bounded drawer over video.
+      if (panel.parentElement !== panelRoot) panelRoot.append(panel);
+      if (!overlay) {
+        updatePanelWidthControls(false);
+        return;
+      }
+      updatePanelWidthControls(overlay.orientation === 'side');
+      panel.dataset.layoutOrientation = overlay.orientation;
+      panel.dataset.narrowSide = String(overlay.orientation === 'bottom' || overlay.width < 360);
+      syncParserAlert();
+      const fontSize = subtitleFontSize || Math.min(64, Math.max(32, overlay.width * 0.1));
+      const secondaryFontSize = Math.max(12, Math.min(16, fontSize * 0.72));
+      panel.style.cssText = `position:fixed;inset:auto;left:${overlay.left}px;top:${overlay.top}px;width:${overlay.width}px;height:${overlay.height}px;min-width:0;z-index:2147483646;--smb-target-font-size:${fontSize}px;--smb-secondary-font-size:${secondaryFontSize}px;`;
+      syncBrowserCueFontSizes(fontSize);
+      return;
+    }
+    if (panel.parentElement !== uiHost) {
+      uiHost.append(panel);
+      panel.style.cssText = '';
+      delete panel.dataset.layoutOrientation;
+      delete panel.dataset.narrowSide;
+    }
     const layout = chooseLayout(bounds);
+    updatePanelWidthControls(layout.orientation === 'side');
     panel.dataset.layoutOrientation = layout.orientation;
     panel.dataset.narrowSide = String(layout.orientation === 'side' && layout.sideWidth < 320);
+    syncParserAlert();
     const subtitleAreaWidth = layout.orientation === 'side' && layout.sideWidth ? layout.sideWidth : bounds.width;
     const autoFontSize = Math.min(64, Math.max(32, subtitleAreaWidth * 0.1));
     const preferredFontSize = subtitleFontSize || autoFontSize;
@@ -1818,6 +2512,7 @@ export function mountCuePanel(config) {
     const responsiveSecondaryFontSize = Math.max(12, Math.min(16, responsiveFontSize * 0.72));
     const responsiveTextStyle = `--smb-target-font-size:${responsiveFontSize}px;--smb-secondary-font-size:${responsiveSecondaryFontSize}px;`;
     syncBrowserCueFontSizes(responsiveFontSize);
+    videoLayoutApplied = true;
     if (layout.orientation === 'bottom') {
       const splitAt = Math.round(bounds.height - layout.bottomHeight);
       panel.style.cssText = `position:absolute;inset:${splitAt}px 0 0 auto;width:100%;height:auto;min-width:0;${responsiveTextStyle}`;
@@ -1859,6 +2554,10 @@ export function mountCuePanel(config) {
         else controlBarLayer.style.removeProperty(property);
       }
     }
+  };
+  const setSplitLayout = (opened) => {
+    applySplitLayout(opened);
+    scheduleSubtitleOverlayPosition();
   };
   const toolbar = document.createElement('nav');
   toolbar.id = 'stremio-migaku-player-toolbar';
@@ -1914,23 +2613,33 @@ export function mountCuePanel(config) {
     option.setAttribute('translate', 'no');
     orientationInput.append(option);
   }
-  makeSetting('Orientation', orientationInput);
+  const orientationSetting = makeSetting('Orientation', orientationInput);
   const followInput = document.createElement('input');
   followInput.type = 'checkbox';
   followInput.checked = true;
   followInput.setAttribute('aria-label', 'Follow playback');
-  makeSetting('Follow playback', followInput, true);
+  const followSetting = makeSetting('Follow playback', followInput, true);
   const autoHideToolbarInput = document.createElement('input');
   autoHideToolbarInput.type = 'checkbox';
   autoHideToolbarInput.checked = true;
   autoHideToolbarInput.setAttribute('aria-label', 'Auto-hide floating toolbar');
-  makeSetting('Auto-hide floating toolbar', autoHideToolbarInput, true);
+  const autoHideToolbarSetting = makeSetting('Auto-hide floating toolbar', autoHideToolbarInput, true);
+  const stayOnVideoAfterCardInput = document.createElement('input');
+  stayOnVideoAfterCardInput.type = 'checkbox';
+  stayOnVideoAfterCardInput.checked = true;
+  stayOnVideoAfterCardInput.setAttribute('aria-label', 'Stay on this video after card creation');
+  const stayOnVideoSetting = makeSetting('Stay on this video after card creation', stayOnVideoAfterCardInput, true);
+  const stripBracketedTextInput = document.createElement('input');
+  stripBracketedTextInput.type = 'checkbox';
+  stripBracketedTextInput.checked = true;
+  stripBracketedTextInput.setAttribute('aria-label', 'Remove parenthesized and bracketed subtitle text');
+  const stripBracketedTextSetting = makeSetting('Remove bracketed subtitle text', stripBracketedTextInput, true);
   const toolbarSecondaryInput = document.createElement('input');
   toolbarSecondaryInput.type = 'checkbox';
   toolbarSecondaryInput.checked = secondaryInput.checked;
   toolbarSecondaryInput.disabled = secondaryToggle.hidden;
   toolbarSecondaryInput.setAttribute('aria-label', 'Show secondary subtitles');
-  makeSetting('Show secondary subtitles', toolbarSecondaryInput, true);
+  const secondarySubtitleSetting = makeSetting('Show secondary subtitles', toolbarSecondaryInput, true);
   const fontControls = document.createElement('span');
   fontControls.className = 'smb-setting-controls';
   const fontDown = document.createElement('button');
@@ -1944,20 +2653,6 @@ export function mountCuePanel(config) {
   fontAuto.type = 'button'; fontAuto.className = 'smb-stepper'; fontAuto.textContent = 'Auto'; fontAuto.setAttribute('aria-label', 'Reset subtitle browser size to automatic');
   fontControls.append(fontDown, fontValue, fontUp, fontAuto);
   const browserFontSetting = makeSetting('Subtitles', fontControls);
-  const overlayFontControls = document.createElement('span');
-  overlayFontControls.className = 'smb-setting-controls';
-  const overlayFontDown = document.createElement('button');
-  overlayFontDown.type = 'button'; overlayFontDown.className = 'smb-stepper'; overlayFontDown.textContent = '−'; overlayFontDown.setAttribute('aria-label', 'Decrease on-screen subtitle size');
-  const overlayFontValue = document.createElement('output');
-  overlayFontValue.setAttribute('aria-live', 'polite');
-  overlayFontValue.textContent = 'Auto';
-  const overlayFontUp = document.createElement('button');
-  overlayFontUp.type = 'button'; overlayFontUp.className = 'smb-stepper'; overlayFontUp.textContent = '+'; overlayFontUp.setAttribute('aria-label', 'Increase on-screen subtitle size');
-  const overlayFontAuto = document.createElement('button');
-  overlayFontAuto.type = 'button'; overlayFontAuto.className = 'smb-stepper'; overlayFontAuto.textContent = 'Auto'; overlayFontAuto.setAttribute('aria-label', 'Reset on-screen subtitle size to automatic');
-  overlayFontControls.append(overlayFontDown, overlayFontValue, overlayFontUp, overlayFontAuto);
-  const overlayFontSetting = makeSetting('Subtitle', overlayFontControls);
-  settingsMenu.insertBefore(overlayFontSetting, browserFontSetting);
   const widthControls = document.createElement('span');
   widthControls.className = 'smb-setting-controls';
   const widthDown = document.createElement('button');
@@ -1966,6 +2661,15 @@ export function mountCuePanel(config) {
   widthUp.type = 'button'; widthUp.className = 'smb-stepper'; widthUp.textContent = '+'; widthUp.setAttribute('aria-label', 'Widen subtitle browser');
   widthControls.append(widthDown, widthUp);
   makeSetting('Panel width', widthControls);
+  updatePanelWidthControls = (enabled) => {
+    panelWidthControlEnabled = Boolean(enabled);
+    for (const button of [widthDown, widthUp]) {
+      button.disabled = !panelWidthControlEnabled;
+      button.title = panelWidthControlEnabled
+        ? button.getAttribute('aria-label')
+        : 'Panel width is fixed in bottom orientation';
+    }
+  };
   const heightControls = document.createElement('span');
   heightControls.className = 'smb-setting-controls';
   const heightDown = document.createElement('button');
@@ -1988,6 +2692,26 @@ export function mountCuePanel(config) {
   offsetSettingsRight.type = 'button'; offsetSettingsRight.className = 'smb-stepper'; offsetSettingsRight.textContent = '›'; offsetSettingsRight.setAttribute('aria-label', 'Move subtitles later');
   offsetSettings.append(offsetSettingsLeft, offsetSettingsValue, offsetSettingsRight, offsetSettingsReset);
   makeSetting('Subtitle timing', offsetSettings);
+  const verticalPositionControls = document.createElement('span');
+  verticalPositionControls.className = 'smb-offset-settings';
+  const raiseSubtitleButton = document.createElement('button');
+  raiseSubtitleButton.type = 'button'; raiseSubtitleButton.className = 'smb-stepper'; raiseSubtitleButton.textContent = '↑';
+  raiseSubtitleButton.setAttribute('aria-label', 'Raise on-screen subtitles');
+  const verticalPositionValue = document.createElement('output');
+  verticalPositionValue.setAttribute('aria-live', 'polite');
+  const lowerSubtitleButton = document.createElement('button');
+  lowerSubtitleButton.type = 'button'; lowerSubtitleButton.className = 'smb-stepper'; lowerSubtitleButton.textContent = '↓';
+  lowerSubtitleButton.setAttribute('aria-label', 'Lower on-screen subtitles');
+  const verticalPositionReset = document.createElement('button');
+  verticalPositionReset.type = 'button'; verticalPositionReset.className = 'smb-stepper'; verticalPositionReset.textContent = 'Auto';
+  verticalPositionReset.setAttribute('aria-label', 'Reset on-screen subtitle position');
+  verticalPositionControls.append(raiseSubtitleButton, verticalPositionValue, lowerSubtitleButton, verticalPositionReset);
+  makeSetting('Subtitle vertical position', verticalPositionControls);
+  for (const setting of [browserFontSetting, widthControls.parentElement, heightControls.parentElement,
+    offsetSettings.parentElement, verticalPositionControls.parentElement, orientationSetting,
+    followSetting, autoHideToolbarSetting, stayOnVideoSetting, stripBracketedTextSetting, secondarySubtitleSetting]) {
+    settingsMenu.append(setting);
+  }
   const settingsClose = document.createElement('button');
   settingsClose.type = 'button'; settingsClose.className = 'smb-settings-close'; settingsClose.textContent = 'Done';
   settingsClose.style.cssText = 'width:100%;margin-top:8px';
@@ -2006,7 +2730,6 @@ export function mountCuePanel(config) {
     header.hidden = false;
     setSplitLayout(true);
     syncToolbarPosition();
-    syncSubtitleOverlayPosition();
   };
   panel.hidden = true;
   setSplitLayout(false);
@@ -2026,10 +2749,14 @@ export function mountCuePanel(config) {
     const viewportTop = viewport?.offsetTop || 0;
     const viewportWidth = viewport?.width || document.documentElement.clientWidth || window.innerWidth;
     const viewportHeight = viewport?.height || document.documentElement.clientHeight || window.innerHeight;
+    // Mobile Chromium can expose a ~980px layout viewport scaled down to the
+    // phone. Grow layout dimensions so the menu and touch targets stay usable.
+    const visualScale = Number(viewport?.scale) || 1;
+    const menuScale = Math.max(1, Math.min(2.5, 1 / visualScale));
     const safeTop = viewportTop + 8;
     const safeBottom = viewportTop + viewportHeight - 8;
-    const menuWidth = Math.max(0, Math.min(320, viewportWidth - 16));
-    const menuHeight = Math.max(0, Math.min(560, viewportHeight - 16));
+    const menuWidth = Math.max(0, Math.min(320 * menuScale, viewportWidth - 16));
+    const menuHeight = Math.max(0, Math.min(560 * menuScale, viewportHeight - 16));
     const desiredLeft = anchor === 'browser'
       ? panelRect.right - menuWidth - 12
       : toolbarRect.left + (toolbarRect.width - menuWidth) / 2;
@@ -2050,12 +2777,13 @@ export function mountCuePanel(config) {
     const rootScaleY = rootRect.height / Math.max(1, playerRoot.offsetHeight);
     const scaleX = Number.isFinite(rootScaleX) && rootScaleX > 0 ? rootScaleX : 1;
     const scaleY = Number.isFinite(rootScaleY) && rootScaleY > 0 ? rootScaleY : 1;
-    settingsMenu.style.width = `${menuWidth / scaleX}px`;
+    settingsMenu.style.width = `${menuWidth / (scaleX * menuScale)}px`;
     settingsMenu.style.left = `${(left - rootRect.left) / scaleX}px`;
     settingsMenu.style.right = 'auto';
     settingsMenu.style.top = `${(top - rootRect.top) / scaleY}px`;
-    settingsMenu.style.maxHeight = `${Math.max(0, Math.min(maxHeight, safeBottom - top)) / scaleY}px`;
-    settingsMenu.style.transform = 'none';
+    settingsMenu.style.maxHeight = `${Math.max(0, Math.min(maxHeight, safeBottom - top)) / (scaleY * menuScale)}px`;
+    settingsMenu.style.transformOrigin = 'top left';
+    settingsMenu.style.transform = menuScale > 1 ? `scale(${menuScale})` : 'none';
   };
   const toggleSettings = (anchor) => {
     const opening = settingsMenu.hidden;
@@ -2108,17 +2836,12 @@ export function mountCuePanel(config) {
       }, 2600);
     }
   };
-  let overlaySyncFrame = 0;
-  const scheduleSubtitleOverlayPosition = () => {
-    if (overlaySyncFrame) window.cancelAnimationFrame(overlaySyncFrame);
-    overlaySyncFrame = window.requestAnimationFrame(() => {
-      overlaySyncFrame = 0;
-      syncSubtitleOverlayPosition();
-    });
-  };
-  const onControlsTransition = () => scheduleSubtitleOverlayPosition();
   const onPlayerActivity = () => {
     showToolbar();
+    scheduleSubtitleOverlayPosition();
+  };
+  const onPlayerTransition = (event) => {
+    if (event.target !== subtitleOverlay && subtitleOverlay.contains(event.target)) return;
     scheduleSubtitleOverlayPosition();
   };
   const onFullscreenChange = () => {
@@ -2127,31 +2850,34 @@ export function mountCuePanel(config) {
     if (fullscreenRoot?.contains(video) && !fullscreenRoot.contains(playerRoot) && !documentFullscreen) {
       if (!fullscreenRoot.contains(uiHost)) fullscreenRoot.append(uiHost);
     } else if (uiHost.parentElement !== playerRoot) playerRoot.append(uiHost);
+    const subtitleLayerRoot = fullscreenRoot?.contains(video) && !documentFullscreen
+      ? fullscreenRoot : document.documentElement;
+    if (subtitleLayer.parentElement !== subtitleLayerRoot) subtitleLayerRoot.append(subtitleLayer);
+    if (config.layoutMode === 'video-adjacent' && !panel.hidden) {
+      const panelRoot = fullscreenRoot && !documentFullscreen ? fullscreenRoot : document.body;
+      if (panel.parentElement !== panelRoot) panelRoot.append(panel);
+    }
+    if (!panel.hidden) setSplitLayout(true);
     syncToolbarPosition();
-    scheduleSubtitleOverlayPosition();
     showToolbar();
+    scheduleSubtitleOverlayPosition();
   };
   playerRoot.addEventListener('pointermove', onPlayerActivity, { passive: true });
   playerRoot.addEventListener('pointerdown', onPlayerActivity, { passive: true });
   playerRoot.addEventListener('touchstart', onPlayerActivity, { passive: true });
   playerRoot.addEventListener('focusin', onPlayerActivity);
+  playerRoot.addEventListener('transitionend', onPlayerTransition, true);
   document.addEventListener('fullscreenchange', onFullscreenChange);
   const layoutObserver = new ResizeObserver(() => {
     if (!panel.hidden) setSplitLayout(true);
     syncToolbarPosition();
-    syncSubtitleOverlayPosition();
     positionSettingsMenu();
+    scheduleSubtitleOverlayPosition();
   });
   layoutObserver.observe(playerRoot);
   layoutObserver.observe(videoLayer);
   layoutObserver.observe(video);
   if (controlBarLayer) layoutObserver.observe(controlBarLayer);
-  const controlsMutationObserver = controlBarLayer ? new MutationObserver(scheduleSubtitleOverlayPosition) : null;
-  controlsMutationObserver?.observe(controlBarLayer, {
-    attributes: true,
-    attributeFilter: ['class', 'style', 'aria-hidden'],
-  });
-  controlBarLayer?.addEventListener('transitionend', onControlsTransition);
   toolbar.addEventListener('pointerenter', () => { clearTimeout(window.__stremioMigakuToolbarTimer); toolbar.dataset.visible = 'true'; syncReturnButtonVisibility(); });
   toolbar.addEventListener('pointerleave', showToolbar);
   toolbar.addEventListener('focusin', () => { clearTimeout(window.__stremioMigakuToolbarTimer); toolbar.dataset.visible = 'true'; syncReturnButtonVisibility(); });
@@ -2169,7 +2895,6 @@ export function mountCuePanel(config) {
   edgeRestore.addEventListener('click', () => {
     restoreLearningControls();
     syncToolbarPosition();
-    syncSubtitleOverlayPosition();
     showToolbar();
   });
   transcriptButton.addEventListener('click', () => {
@@ -2188,7 +2913,7 @@ export function mountCuePanel(config) {
     setSplitLayout(!panel.hidden);
     syncToolbarPosition();
     syncReturnButtonVisibility();
-    if (!panel.hidden && followPlayback) requestAnimationFrame(scrollCurrent);
+    if (!panel.hidden && followPlayback) scheduleFollowPlaybackScroll();
     showToolbar();
   });
   followInput.addEventListener('change', () => {
@@ -2206,6 +2931,21 @@ export function mountCuePanel(config) {
       syncReturnButtonVisibility();
     } else showToolbar();
   });
+  stayOnVideoAfterCardInput.addEventListener('change', () => {
+    void chrome.storage.local.set({ focusMigakuAfterCardCreation: !stayOnVideoAfterCardInput.checked }).catch(() => {});
+  });
+  stripBracketedTextInput.addEventListener('change', () => {
+    stripBracketedSubtitleText = stripBracketedTextInput.checked;
+    void chrome.storage.local.set({ stripBracketedSubtitleText }).catch(() => {});
+    retryMigakuParsing();
+    refreshCueList();
+  });
+  const syncCardFocusPreference = (changes, area) => {
+    if (area === 'local' && changes.focusMigakuAfterCardCreation) {
+      stayOnVideoAfterCardInput.checked = changes.focusMigakuAfterCardCreation.newValue !== true;
+    }
+  };
+  chrome.storage.onChanged?.addListener(syncCardFocusPreference);
   toolbarSecondaryInput.addEventListener('change', () => {
     secondaryInput.checked = toolbarSecondaryInput.checked;
     secondaryInput.dispatchEvent(new Event('change', { bubbles: true }));
@@ -2228,6 +2968,7 @@ export function mountCuePanel(config) {
     void chrome.storage.local.set({ subtitlePanelHeightPercent: bottomPanelHeightPercent }).catch(() => {});
   };
   const changePanelWidth = (amount) => {
+    if (!panelWidthControlEnabled) return;
     railWidth = Math.max(320, Math.min(560, railWidth + amount));
     if (!panel.hidden) setSplitLayout(true);
     syncToolbarPosition();
@@ -2242,13 +2983,6 @@ export function mountCuePanel(config) {
     syncBrowserCueFontSizes(subtitleFontSize);
     void chrome.storage.local.set({ subtitleFontSize }).catch(() => {});
   };
-  const changeOverlaySubtitleFontSize = (amount) => {
-    const measured = Number.parseFloat(getComputedStyle(subtitleOverlay).fontSize);
-    subtitleOverlayFontSize = Math.max(12, Math.min(160, (subtitleOverlayFontSize || measured || 28) + amount));
-    overlayFontValue.textContent = `${subtitleOverlayFontSize}px`;
-    syncSubtitleOverlayPosition();
-    void chrome.storage.local.set({ subtitleOverlayFontSize }).catch(() => {});
-  };
   const resetSubtitleBrowserFontSize = () => {
     subtitleFontSize = 0;
     fontValue.textContent = 'Auto';
@@ -2256,20 +2990,16 @@ export function mountCuePanel(config) {
     if (!panel.hidden) setSplitLayout(true);
     void chrome.storage.local.set({ subtitleFontSize: 0 }).catch(() => {});
   };
-  const resetOverlaySubtitleFontSize = () => {
-    subtitleOverlayFontSize = 0;
-    overlayFontValue.textContent = 'Auto';
-    syncSubtitleOverlayPosition();
-    void chrome.storage.local.set({ subtitleOverlayFontSize: 0 }).catch(() => {});
-  };
   orientationMode = 'auto';
   void chrome.storage.local.get({
     followPlayback: true,
     autoHideToolbar: true,
+    focusMigakuAfterCardCreation: false,
+    stripBracketedSubtitleText: true,
     subtitleFontSize: 0,
-    subtitleOverlayFontSize: 0,
     subtitleBrowserWidth: 500,
     subtitleOffsetMs: 0,
+    subtitleVerticalOffsetPercent: 0,
     subtitleBrowserOrientation: 'auto',
     subtitlePanelHeightPercent: 30,
   }).then((prefs) => {
@@ -2277,14 +3007,15 @@ export function mountCuePanel(config) {
     followPlayback = followInput.checked;
     autoHideToolbarInput.checked = prefs.autoHideToolbar !== false;
     autoHideToolbar = autoHideToolbarInput.checked;
+    stayOnVideoAfterCardInput.checked = prefs.focusMigakuAfterCardCreation !== true;
+    stripBracketedTextInput.checked = prefs.stripBracketedSubtitleText === true;
+    stripBracketedSubtitleText = stripBracketedTextInput.checked;
     railWidth = Math.max(320, Math.min(560, Number(prefs.subtitleBrowserWidth) || 500));
     subtitleOffsetMs = Math.max(-10_000, Math.min(10_000, Number(prefs.subtitleOffsetMs) || 0));
+    subtitleVerticalOffsetPercent = Math.max(-20, Math.min(20, Number(prefs.subtitleVerticalOffsetPercent) || 0));
     subtitleFontSize = Number.isFinite(Number(prefs.subtitleFontSize)) && Number(prefs.subtitleFontSize) > 0
       ? Math.max(14, Math.min(120, Number(prefs.subtitleFontSize))) : 0;
     fontValue.textContent = subtitleFontSize ? subtitleFontSize + 'px' : 'Auto';
-    subtitleOverlayFontSize = Number.isFinite(Number(prefs.subtitleOverlayFontSize)) && Number(prefs.subtitleOverlayFontSize) > 0
-      ? Math.max(12, Math.min(96, Number(prefs.subtitleOverlayFontSize))) : 0;
-    overlayFontValue.textContent = subtitleOverlayFontSize ? `${subtitleOverlayFontSize}px` : 'Auto';
     orientationMode = ['auto', 'horizontal', 'vertical'].includes(prefs.subtitleBrowserOrientation)
       ? prefs.subtitleBrowserOrientation : 'auto';
     orientationInput.value = orientationMode;
@@ -2293,11 +3024,12 @@ export function mountCuePanel(config) {
     if (subtitleFontSize) panel.style.setProperty('--smb-target-font-size', `${subtitleFontSize}px`);
     else panel.style.removeProperty('--smb-target-font-size');
     updateOffsetLabel();
+    updateVerticalPositionLabel();
     if (!panel.hidden) setSplitLayout(true);
     syncToolbarPosition();
     positionSettingsMenu();
     syncReturnButtonVisibility();
-    if (followPlayback && !panel.hidden) requestAnimationFrame(scrollCurrent);
+    if (followPlayback && !panel.hidden) scheduleFollowPlaybackScroll();
   }).catch(() => {});
   const updateOffsetLabel = () => {
     const seconds = subtitleOffsetMs / 1000;
@@ -2310,15 +3042,25 @@ export function mountCuePanel(config) {
     updateOffsetLabel();
     void chrome.storage.local.set({ subtitleOffsetMs }).catch(() => {});
   };
+  const updateVerticalPositionLabel = () => {
+    const value = subtitleVerticalOffsetPercent;
+    verticalPositionValue.textContent = `${value > 0 ? '+' : ''}${value}%`;
+  };
+  const changeSubtitleVerticalPosition = (amount) => {
+    subtitleVerticalOffsetPercent = Math.max(-20, Math.min(20, subtitleVerticalOffsetPercent + amount));
+    updateVerticalPositionLabel();
+    syncSubtitleOverlayPosition();
+    void chrome.storage.local.set({ subtitleVerticalOffsetPercent }).catch(() => {});
+  };
   offsetSettingsLeft.addEventListener('click', () => updateOffset(-250));
   offsetSettingsRight.addEventListener('click', () => updateOffset(250));
   offsetSettingsReset.addEventListener('click', () => { subtitleOffsetMs = 0; updateOffsetLabel(); void chrome.storage.local.set({ subtitleOffsetMs: 0 }).catch(() => {}); });
+  raiseSubtitleButton.addEventListener('click', () => changeSubtitleVerticalPosition(-2));
+  lowerSubtitleButton.addEventListener('click', () => changeSubtitleVerticalPosition(2));
+  verticalPositionReset.addEventListener('click', () => { subtitleVerticalOffsetPercent = 0; updateVerticalPositionLabel(); syncSubtitleOverlayPosition(); void chrome.storage.local.set({ subtitleVerticalOffsetPercent: 0 }).catch(() => {}); });
   fontDown.addEventListener('click', () => changeSubtitleFontSize(-2));
   fontUp.addEventListener('click', () => changeSubtitleFontSize(2));
   fontAuto.addEventListener('click', resetSubtitleBrowserFontSize);
-  overlayFontDown.addEventListener('click', () => changeOverlaySubtitleFontSize(-2));
-  overlayFontUp.addEventListener('click', () => changeOverlaySubtitleFontSize(2));
-  overlayFontAuto.addEventListener('click', resetOverlaySubtitleFontSize);
   widthDown.addEventListener('click', () => changePanelWidth(-32));
   widthUp.addEventListener('click', () => changePanelWidth(32));
   heightDown.addEventListener('click', () => changePanelHeight(-5));
@@ -2343,13 +3085,14 @@ export function mountCuePanel(config) {
   const updatePlayerLayout = () => {
     if (!panel.hidden) setSplitLayout(true);
     syncToolbarPosition();
-    syncSubtitleOverlayPosition();
     positionSettingsMenu();
+    scheduleSubtitleOverlayPosition();
   };
   const onVisualViewportChange = () => updatePlayerLayout();
   window.visualViewport?.addEventListener('resize', onVisualViewportChange, { passive: true });
   window.visualViewport?.addEventListener('scroll', onVisualViewportChange, { passive: true });
   window.addEventListener('resize', updatePlayerLayout, { passive: true });
+  window.addEventListener('scroll', updatePlayerLayout, { passive: true, capture: true });
   video.addEventListener('resize', updatePlayerLayout);
   syncToolbarPosition();
   const pauseFollowing = () => {
@@ -2419,7 +3162,7 @@ export function mountCuePanel(config) {
     requestCueEndMs = endMs;
     requestVideoStartTime = video.currentTime;
     pendingCaptureId = crypto.randomUUID();
-    status.textContent = 'Capturing this sentence from Stremio…';
+    status.textContent = `Capturing this sentence from ${sourceLabel}…`;
     status.dataset.tone = '';
     void captureStremioCue(pendingCaptureId, startMs, endMs, requestCueText);
     return completion;
@@ -2439,19 +3182,16 @@ export function mountCuePanel(config) {
       }
     let usesMediaSource = captureState.mode === 'media-source';
       const targetTime = startMs / 1000;
-      if (!usesMediaSource && (Math.abs(video.currentTime - targetTime) >= 0.08 || video.seeking)) {
-        const seekDeadline = Date.now() + 20_000;
-        // Hold playback at the cue while the browser completes the seek. If the
-        // video keeps running, a fast seek can pass the narrow readiness window
-        // before this loop observes it and falsely report a seek failure.
+      const cueNeedsSeek = Math.abs(video.currentTime - targetTime) >= 0.08;
+      if (!usesMediaSource && (cueNeedsSeek || video.seeking || (video.paused && video.readyState < 2))) {
+        // DRM/MSE players may leave `seeking` set until playback resumes.
         if (!wasPaused) resumePlaybackAfterFailure = true;
         video.pause();
-        video.currentTime = targetTime;
-        while (video.seeking || Math.abs(video.currentTime - targetTime) >= 0.12 || video.readyState < 2) {
-          if (Date.now() >= seekDeadline) throw new Error('Stremio did not seek to the selected sentence.');
-          await new Promise((resolve) => window.setTimeout(resolve, 40));
-        }
-        const frameDeadline = performance.now() + 2500;
+        if (cueNeedsSeek) video.currentTime = targetTime;
+        // Some DRM/MSE players (Crunchyroll included) stay at HAVE_METADATA while
+        // paused even after the seek has landed. Do not wait for decoded data
+        // before the muted playback below: that playback is what wakes the decoder.
+        const frameDeadline = performance.now() + 5000;
         const resumeForFrame = video.paused;
         const frameMuteState = video.muted;
         try {
@@ -2459,15 +3199,26 @@ export function mountCuePanel(config) {
           // play muted so Chrome submits the cue frame to the compositor.
           if (resumeForFrame) {
             video.muted = true;
-            await video.play();
+            await new Promise((resolve, reject) => {
+              const timeout = window.setTimeout(() => reject(
+                new Error(`${sourceLabel} did not start playback to decode the selected sentence frame.`),
+              ), 5000);
+              Promise.resolve(video.play()).then((value) => {
+                window.clearTimeout(timeout);
+                resolve(value);
+              }, (error) => {
+                window.clearTimeout(timeout);
+                reject(error);
+              });
+            });
           }
           if (typeof video.requestVideoFrameCallback === 'function') {
             await new Promise((resolve, reject) => {
               let callbackId;
               const timeout = window.setTimeout(() => {
                 if (callbackId != null) video.cancelVideoFrameCallback?.(callbackId);
-                reject(new Error('Stremio did not render the selected sentence frame.'));
-              }, 2500);
+                reject(new Error(`${sourceLabel} did not render the selected sentence frame.`));
+              }, Math.max(1, frameDeadline - performance.now()));
               const onFrame = (_now, metadata) => {
                 if (Math.abs(metadata.mediaTime - targetTime) <= 0.75) {
                   window.clearTimeout(timeout);
@@ -2482,8 +3233,10 @@ export function mountCuePanel(config) {
               callbackId = video.requestVideoFrameCallback(onFrame);
             });
           } else {
-            await new Promise((resolve) => window.requestAnimationFrame(() => window.requestAnimationFrame(resolve)));
-            await new Promise((resolve) => window.setTimeout(resolve, 120));
+            while (video.seeking || Math.abs(video.currentTime - targetTime) > 0.75 || video.readyState < 2) {
+              if (performance.now() >= frameDeadline) throw new Error(`${sourceLabel} did not render the selected sentence frame.`);
+              await new Promise((resolve) => window.setTimeout(resolve, 40));
+            }
           }
         } finally {
           if (resumeForFrame) {
@@ -2507,7 +3260,6 @@ export function mountCuePanel(config) {
         toolbar.style.visibility = 'hidden';
         settingsMenu.hidden = true;
         if (migakuShadowHost) migakuShadowHost.style.setProperty('visibility', 'hidden', 'important');
-        syncSubtitleOverlayPosition();
         await new Promise((resolve) => window.requestAnimationFrame(() => window.requestAnimationFrame(resolve)));
       }
       let started;
@@ -2533,18 +3285,17 @@ export function mountCuePanel(config) {
             else migakuShadowHost.style.removeProperty('visibility');
           }
           syncToolbarPosition();
-          syncSubtitleOverlayPosition();
         }
       }
       if (!started?.ok) throw new Error(started?.error || 'Could not start sentence capture.');
       if (started.mode === 'media-source') usesMediaSource = true;
       recordingStarted = true;
       if (usesMediaSource) {
-        status.textContent = 'Extracting sentence audio and screenshot from Stremio…';
+        status.textContent = `Extracting sentence audio and screenshot from ${sourceLabel}…`;
       } else {
         await video.play();
         resumePlaybackAfterFailure = false;
-        status.textContent = 'Recording sentence audio from Stremio…';
+        status.textContent = `Recording sentence audio from ${sourceLabel}…`;
         const postRollMs = Number.isFinite(started.postRollMs) ? Math.max(0, started.postRollMs) : 0;
         const recordingEndMs = endMs + postRollMs;
         const captureStartedAt = performance.now();
@@ -2634,7 +3385,7 @@ export function mountCuePanel(config) {
         await new Promise((resolve) => window.setTimeout(resolve, 100));
       }
       if (!playbackFinished(video.currentTime, requestVideoStartTime, requestCueStartMs, requestCueEndMs)) {
-        status.textContent = 'Stremio did not finish playing this cue. Migaku stayed closed so the capture can complete.';
+        status.textContent = `${sourceLabel} did not finish playing this cue. Migaku stayed closed so the capture can complete.`;
         status.dataset.tone = 'error';
         captureInProgress = false;
         activeMigakuToken = null;
@@ -2667,10 +3418,20 @@ export function mountCuePanel(config) {
         },
       });
       if (!saved?.ok) throw new Error(saved?.error || 'Migaku did not confirm the saved card.');
-      status.textContent = saved.result?.saveConfirmed
-        ? `Migaku Memory confirmed creation of “${requestTargetWord}”. Check the saved card’s sentence audio and image.`
-        : `Migaku Memory handoff sent for “${requestTargetWord}”, but no save confirmation appeared. Check the visible Memory page before retrying.`;
-      status.dataset.tone = saved.result?.saveConfirmed ? 'success' : 'error';
+      const cardAndMediaConfirmed = saved.result?.saveConfirmed === true
+        && saved.result?.mediaPersistenceVerified === true;
+      if (cardAndMediaConfirmed) {
+        status.textContent = `Migaku Memory confirmed “${requestTargetWord}” with sentence audio and screenshot after reload.`;
+        status.dataset.tone = 'success';
+      } else if (saved.result?.saveConfirmed === true) {
+        const audioState = saved.result?.audioPersistenceVerified === true ? 'verified' : 'not verified';
+        const imageState = saved.result?.imagePersistenceVerified === true ? 'verified' : 'not verified';
+        status.textContent = `Migaku Memory saved “${requestTargetWord}”, but media is incomplete or unverified after reload (sentence audio: ${audioState}; screenshot: ${imageState}). Check the saved card before retrying.`;
+        status.dataset.tone = 'error';
+      } else {
+        status.textContent = `Migaku Memory handoff sent for “${requestTargetWord}”, but no save confirmation appeared. Check the visible Memory page before retrying.`;
+        status.dataset.tone = 'error';
+      }
     } catch (error) {
       status.textContent = `Automatic Migaku card creation failed: ${error.message || 'unknown error'}`;
       status.dataset.tone = 'error';
@@ -2710,20 +3471,21 @@ export function mountCuePanel(config) {
       clearInterval(window.__stremioMigakuCueTimer);
       clearTimeout(window.__stremioMigakuToolbarTimer);
       clearTimeout(scrollTimer);
-      if (overlaySyncFrame) window.cancelAnimationFrame(overlaySyncFrame);
+      if (overlayLayoutFrame) window.cancelAnimationFrame(overlayLayoutFrame);
       if (returnButtonSyncFrame) window.cancelAnimationFrame(returnButtonSyncFrame);
       document.removeEventListener('fullscreenchange', onFullscreenChange);
+      chrome.storage.onChanged?.removeListener(syncCardFocusPreference);
       window.visualViewport?.removeEventListener('resize', onVisualViewportChange);
       window.visualViewport?.removeEventListener('scroll', onVisualViewportChange);
       playerRoot.removeEventListener('pointermove', onPlayerActivity);
       playerRoot.removeEventListener('pointerdown', onPlayerActivity);
       playerRoot.removeEventListener('touchstart', onPlayerActivity);
       playerRoot.removeEventListener('focusin', onPlayerActivity);
+      playerRoot.removeEventListener('transitionend', onPlayerTransition, true);
       window.removeEventListener('resize', updatePlayerLayout);
+      window.removeEventListener('scroll', updatePlayerLayout, true);
       video.removeEventListener('resize', updatePlayerLayout);
       layoutObserver.disconnect();
-      controlsMutationObserver?.disconnect();
-      controlBarLayer?.removeEventListener('transitionend', onControlsTransition);
       dockObserver.disconnect();
       cancelMigakuParser();
       window.clearTimeout(migakuDiscoveryTimeout);
@@ -2751,7 +3513,12 @@ export function mountCuePanel(config) {
         else migakuShadowHost.style.removeProperty('overflow');
       }
       uiHost.remove();
-      injectedViewportMeta?.remove();
+      subtitleLayer.remove();
+      if (createdViewportMeta) injectedViewportMeta?.remove();
+      else if (injectedViewportMeta) {
+        if (originalViewportMetaContent === null) injectedViewportMeta.removeAttribute('content');
+        else injectedViewportMeta.setAttribute('content', originalViewportMetaContent);
+      }
     }
   };
   panel.__stremioCleanup = disposePanel;
@@ -2768,6 +3535,28 @@ export function mountCuePanel(config) {
   }, { capture: true });
 
   window.__stremioMigakuCueTimer = setInterval(() => {
+    if (!panel.isConnected || document.getElementById('stremio-migaku-cue-browser') !== panel) {
+      clearInterval(window.__stremioMigakuCueTimer);
+      return;
+    }
+    const mountedSourcePath = String(panel.dataset.smbSourcePagePath || '');
+    if (config.sourceLabel === 'Crunchyroll' && location.hostname === 'www.crunchyroll.com'
+      && mountedSourcePath && mountedSourcePath !== location.pathname) {
+      // Crunchyroll changes episodes with client-side navigation. Never leave
+      // prior-episode rows available to seek or mine against the new video.
+      panel.dataset.smbStaleSource = 'true';
+      panel.dataset.smbStaleReason = 'cue-panel-path-mismatch';
+      panel.dataset.smbObservedPath = location.pathname;
+      subtitleOverlay.hidden = true;
+      status.textContent = 'Crunchyroll episode changed. Reopen the Bridge to load this episode’s subtitles.';
+      status.dataset.tone = 'error';
+      parseGeneration += 1;
+      parseQueue.length = 0;
+      elements.length = 0;
+      list.replaceChildren();
+      window.clearInterval(window.__stremioMigakuCueTimer);
+      return;
+    }
     const time = video.currentTime * 1000 - subtitleOffsetMs;
     const next = activeAt(time);
     const previousPlaybackCue = playbackCue;
@@ -2794,9 +3583,8 @@ export function mountCuePanel(config) {
     transcriptButton.setAttribute('aria-label', 'Close subtitle browser');
     setSplitLayout(true);
     syncToolbarPosition();
-    syncSubtitleOverlayPosition();
     syncReturnButtonVisibility();
-    if (followPlayback) requestAnimationFrame(() => requestAnimationFrame(scrollCurrent));
+    if (followPlayback) scheduleFollowPlaybackScroll();
     // The player can finish its own refresh/layout work just after this
     // injected mount. Reassert the requested open state once that settles,
     // unless the user explicitly toggled or closed the browser in between.
@@ -2809,8 +3597,8 @@ export function mountCuePanel(config) {
       transcriptButton.setAttribute('aria-label', 'Close subtitle browser');
       setSplitLayout(true);
       syncToolbarPosition();
-      syncSubtitleOverlayPosition();
       syncReturnButtonVisibility();
+      if (followPlayback) scheduleFollowPlaybackScroll();
     }));
   }
   return { ok: true, cueCount: rows.length, pairedCount: rows.filter((row) => row.secondary).length };

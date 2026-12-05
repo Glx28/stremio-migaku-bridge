@@ -1,8 +1,18 @@
 # Desktop performance profiling
 
+## Keep an unpacked test extension current
+
+`tools/sync-test-extension.mjs` copies this checkout's `extension/` files into an already-loaded unpacked-extension folder, then reloads that extension through its existing loopback CDP session. It never launches or replaces a browser profile, changes extension storage, or reloads the player tab.
+
+```sh
+node tools/sync-test-extension.mjs --destination <existing-unpacked-folder> --cdp http://127.0.0.1:9225 --extension-id <installed-extension-id>
+```
+
+Add `--watch` to poll for finished source edits and sync/reload automatically. Content-script changes still need a player-tab refresh when playback can be interrupted safely. Use the helper only against a development browser and an unpacked extension.
+
 `tools/profile-cdp.mjs` is a test-only, read-only Chromium profiler. It is not imported by the extension and uses no extension debugger permission. It samples renderer task/script/layout/heap metrics, long tasks, frames over 50 ms, sampled JavaScript functions, DOM counters, and Chrome process CPU time.
 
-The sampler defaults to the confirmed Chrome test profile at `127.0.0.1:9223` and maximizes each target window before measuring. `tools/reload-test-extension.mjs`, `tools/audit-live-stremio.mjs`, `tools/inspect-profile-extensions.mjs`, and `tools/focus-confirmed-chrome.ps1` also maximize the existing test window; none launches another profile.
+The sampler defaults to a local development browser at `127.0.0.1:9223` and maximizes each target window before measuring. `tools/reload-test-extension.mjs`, `tools/audit-live-stremio.mjs`, `tools/inspect-profile-extensions.mjs`, and `tools/focus-chrome-test-window.ps1` also maximize an existing test window; none launches another profile.
 
 Run it from the browser host with remote debugging enabled:
 
@@ -16,25 +26,17 @@ Run matching intervals for `idle`, `panel-open`, `scroll`, `migaku-parse`, and `
 
 Use `--target-id <CDP-target-id>` for a single tab when the profile has duplicate Stremio pages; this avoids mixing a hidden/stale player into a visible-tab measurement.
 
-For an apples-to-apples Migaku comparison, keep Migaku enabled and compare the same subtitle text/track in Stremio and Migaku Local Player or YouTube. Do not infer Migaku's isolated cost from the browser-wide process CPU number alone. Use Chrome Task Manager for process-level attribution; use the sampled script origins for renderer work attribution. Never use this harness in the shipped extension or to populate/submit cards.
+For an apples-to-apples Migaku comparison, keep Migaku enabled and compare the same subtitle text/track in Stremio and Migaku Local Player or YouTube. Do not infer Migaku's isolated cost from the browser-wide process CPU number alone. Use Chrome Task Manager for process-level attribution; use the sampled script origins for renderer work attribution. Never use this harness in the shipped extension or to populate/submit cards. Keep profiler output, screenshots, URLs, and media-specific traces in ignored local `artifacts/`; do not commit them.
 
 ## Minimum-work watching pipeline
 
-For the 2,188-cue Ne Zha 2 stream, the best normal-playback path is:
+For a long subtitle track, the minimum-work playback path is:
 
 1. Load and sort the cue records once; use indexed/binary lookup at playback time rather than rescanning the transcript every tick.
 2. Keep secondary subtitle text available for display/card context, but never give it to Migaku's parser.
 3. Keep primary cue shells connected for Migaku's delegated word events, but leave offscreen cue text empty. Mount and parse only visible rows, the active cue, and the next cue within the small preparse lead.
 4. Prioritize the active cue; serialize Migaku requests and reuse that cue's rendered Migaku DOM in the on-screen overlay instead of parsing a duplicate sentence node.
 5. Keep UI controls, track labels, timestamps, and secondary text outside Migaku parsing. Do not run a whole-track filter scan during ordinary playback.
-6. Treat exact Migaku status filters as explicit expensive work: 2,188 cues / batch size 4 = 547 parser batches before retries. Reuse same-session cue parse results; show progress and let active playback work take priority.
+6. Treat exact Migaku status filters as explicit expensive work. Reuse same-session cue parse results; show progress and let active playback work take priority.
 
-The current implementation follows this direction: parser concurrency is one, ordinary parsing is visibility-driven, and the primary cue's Migaku-rendered DOM is reused for the overlay. All 2,188 row shells still remain in the DOM. Full row recycling is not a safe v0.0.3 shortcut: Migaku's live token click handling, cue filters, selection state, playback seeking, and variable-height parsed rows depend on connected cue elements. Consider variable-height virtualization only after measuring and adding explicit tests for Migaku popup clicks, scroll anchoring, selection/bookmarks, and return-to-current behavior.
-
-### Ne Zha 2 desktop trace (2026-12-04)
-
-Chrome 159.0.8154.6, Migaku 1.33.0.5, 8-second `scroll` scenario, same 2,188-cue page. An earlier mounted build sampled 6.672 seconds `TaskDuration`, 4.039 seconds `ScriptDuration`, 21 long tasks (maximum 713 ms), and 24 animation-frame gaps over 50 ms. After remounting the v0.0.3 build, the trace sampled 5.887 seconds `TaskDuration`, 1.220 seconds `ScriptDuration`, 43 long tasks (maximum 289 ms, p95 217 ms), and 28 gaps over 50 ms. The page had different numbers of mounted/parsed rows between runs, so this is directional evidence only, not a controlled before/after claim. Migaku's text walker appeared among the hottest sampled functions in both traces. Renderer CPU includes Stremio and both extensions; it does not isolate Migaku. Scroll remains visibly expensive and needs further profiling.
-
-### Focused visible-tab sample (2026-12-04)
-
-Chrome 159.0.8154.6, Migaku 1.33.0-earlyaccess.5, confirmed Ne Zha tab, maximized 2560×1440 window, 2,188 cues, 8-second scroll. The test-only profiler recorded 4.252s `TaskDuration`, 0.645s `ScriptDuration`, 0.177s layout, 0.227s style recalculation, 16 long tasks (max/p95 390ms), and 11 visible frame gaps above 50ms. 259 DOM nodes were added during the interval. Video remained paused; decoded audio bytes were zero. This is a current-build lag sample, not a v2 comparison. The page was scrolled back to its original position after measurement.
+The current implementation follows this direction: parser concurrency is one, ordinary parsing is visibility-driven, and the primary cue's Migaku-rendered DOM is reused for the overlay. Cue elements remain connected because Migaku token events, filters, selection, seeking, and variable-height parsed rows depend on them. Consider row virtualization only after measuring the browser and testing Migaku popup clicks, scroll anchoring, selection/bookmarks, and return-to-current behavior.

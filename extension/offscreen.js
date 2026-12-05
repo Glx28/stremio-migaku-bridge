@@ -6,6 +6,9 @@ let tabStream;
 let audioContext;
 let cueRecording;
 let tabCaptureTabId = null;
+// Captured bytes are consumed only after stop. A 1s timeslice avoids hundreds
+// of tiny Blobs/events for padded cues without delaying the final stop flush.
+const CUE_AUDIO_CHUNK_INTERVAL_MS = 1_000;
 
 function captureError(message, code) {
   const error = new Error(message);
@@ -93,7 +96,7 @@ async function startCueAudio(requestId) {
   recording.recorder.addEventListener('dataavailable', (event) => {
     if (event.data?.size) recording.chunks.push(event.data);
   });
-  try { recording.recorder.start(100); }
+  try { recording.recorder.start(CUE_AUDIO_CHUNK_INTERVAL_MS); }
   catch (error) {
     if (cueRecording === recording) cueRecording = undefined;
     throw error;
@@ -117,15 +120,18 @@ function stopCueAudio(requestId) {
       settled = true;
       try {
         const blob = new Blob(recording.chunks, { type: recorder.mimeType });
-        const bytes = new Uint8Array(await blob.arrayBuffer());
+        const audioBuffer = await blob.arrayBuffer();
+        const bytes = new Uint8Array(audioBuffer);
         recording.chunks = [];
         if (!bytes.length) throw captureError('The captured audio was empty.', 'AUDIO_EMPTY');
         let decoded;
-        try { decoded = await audioContext.decodeAudioData(await blob.arrayBuffer()); }
+        // decodeAudioData may detach its input. Give it a copy so the original
+        // buffer remains available for base64 encoding without reading the Blob again.
+        try { decoded = await audioContext.decodeAudioData(audioBuffer.slice(0)); }
         catch { throw captureError('Captured audio could not be decoded for validation.', 'AUDIO_DECODE_FAILED'); }
         const signal = measureAudioSignal(decoded);
         if (!hasAudibleAudioSignal(signal)) {
-          throw captureError('This Stremio stream has no audible audio for the selected sentence.', 'AUDIO_NO_AUDIBLE_SIGNAL');
+          throw captureError('The active video tab has no audible audio for the selected sentence.', 'AUDIO_NO_AUDIBLE_SIGNAL');
         }
         resolve({
           ok: true,
@@ -287,6 +293,11 @@ async function extractSourceCueMedia({ url, startMs, endMs }) {
     await audioSource.close();
     await output.finalize();
     const signal = { rms: sampleCount ? Math.sqrt(sumSquares / sampleCount) : 0, peak };
+    const cueDurationMs = endMs - startMs;
+    const durationToleranceMs = Math.min(50, cueDurationMs * 0.02);
+    if (outputTimestamp * 1000 + durationToleranceMs < cueDurationMs) {
+      throw cueCaptureError('The selected Stremio audio source ended before the full subtitle sentence.');
+    }
     if (!hasAudibleAudioSignal(signal) || outputTimestamp < 0.1 || !target.buffer?.byteLength) {
       throw cueCaptureError('The selected Stremio cue did not contain audible audio.');
     }

@@ -8,3 +8,32 @@ DESIGN.md
 MIGAKU-*.md
 premium-audit.json
 scripts/agent-only/
+experiments/
+
+# Local credentials and browser state
+.env
+.env.*
+!.env.example
+.secrets/
+secrets.local.*
+local-secrets.*
+browser-profiles/
+test-profiles/
+profiles/
+user-data/
+playwright-profile/
+
+# Local logs, captures, and profiling output
+*.log
+*.log.*
+logs/
+artifacts/
+test-results/
+playwright-report/
+blob-report/
+coverage/
+*.har
+*.trace
+*.cpuprofile
+*.heapsnapshot
+*.prof

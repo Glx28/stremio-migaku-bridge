@@ -25,7 +25,8 @@ test('generously pads cue audio on both sides while retaining the exact cue inte
 
 test('keeps the selected cue fully inside the recorded audio duration', () => {
   assert.equal(CUE_AUDIO_PRE_ROLL_MS, 4_000);
-  assert.equal(CUE_AUDIO_POST_ROLL_MS, 6_000);
+  assert.equal(CUE_AUDIO_POST_ROLL_MS, 8_000);
+  assert.equal(MAX_CUE_AUDIO_MS, 90_000);
   assert.equal(hasCompleteCueAudio({
     durationMs: 3_000 - CUE_AUDIO_DURATION_TOLERANCE_MS,
     captureStartMs: 9_000,
@@ -46,18 +47,18 @@ test('keeps the selected cue fully inside the recorded audio duration', () => {
 
 test('clamps padding at known media boundaries and ignores metadata shorter than the cue', () => {
   assert.deepEqual(cueAudioWindow(120, 900, 1_000), { startMs: 0, endMs: 1_000 });
-  assert.deepEqual(cueAudioWindow(1_100, 1_200, 1_000), { startMs: 0, endMs: 7_200 });
+  assert.deepEqual(cueAudioWindow(1_100, 1_200, 1_000), { startMs: 0, endMs: 9_200 });
 });
 
 test('keeps the expanded padding when available and gives the exact cue priority at the size cap', () => {
   assert.deepEqual(cueAudioWindow(20_000, 22_000), {
     startMs: 16_000,
-    endMs: 28_000,
+    endMs: 30_000,
   });
-  const atCap = cueAudioWindow(1_000, 61_000);
+  const atCap = cueAudioWindow(1_000, 89_000);
   assert.equal(atCap.endMs - atCap.startMs, MAX_CUE_AUDIO_MS);
   assert.ok(atCap.startMs <= 1_000);
-  assert.ok(atCap.endMs >= 61_000);
+  assert.ok(atCap.endMs >= 89_000);
 });
 
 test('keeps padded windows within the maximum while retaining the complete cue', () => {

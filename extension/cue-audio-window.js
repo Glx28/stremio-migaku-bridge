@@ -1,6 +1,6 @@
 export const CUE_AUDIO_PRE_ROLL_MS = 4_000;
-export const CUE_AUDIO_POST_ROLL_MS = 6_000;
-export const MAX_CUE_AUDIO_MS = 60_000;
+export const CUE_AUDIO_POST_ROLL_MS = 8_000;
+export const MAX_CUE_AUDIO_MS = 90_000;
 export const CUE_AUDIO_DURATION_TOLERANCE_MS = 250;
 export const MAX_CUE_CAPTURE_WALL_MS = 20 * 60_000;
 export const CUE_CAPTURE_INITIAL_GRACE_MS = 10_000;
@@ -9,7 +9,7 @@ export const CUE_CAPTURE_STALL_ALLOWANCE_MS = 120_000;
 export function cueAudioCaptureWallBudget(captureStartMs, captureEndMs, playbackRate = 1) {
   if (![captureStartMs, captureEndMs, playbackRate].every(Number.isFinite)
     || captureStartMs < 0 || captureEndMs <= captureStartMs || playbackRate <= 0) {
-    throw new Error('The selected Stremio cue has invalid capture timing.');
+    throw new Error('The selected subtitle cue has invalid capture timing.');
   }
   const expectedPlaybackMs = (captureEndMs - captureStartMs) / playbackRate;
   return {
@@ -23,7 +23,7 @@ export function cueAudioCaptureWallBudget(captureStartMs, captureEndMs, playback
 export function cueAudioWindow(startMs, endMs, mediaDurationMs = null) {
   if (!Number.isFinite(startMs) || !Number.isFinite(endMs)
     || startMs < 0 || endMs <= startMs || endMs - startMs > MAX_CUE_AUDIO_MS) {
-    throw new Error('The selected Stremio cue has invalid timing.');
+    throw new Error('The selected subtitle cue has invalid timing.');
   }
   // Container metadata is approximate. Use it to trim padding only when it
   // covers the requested cue; never shorten or reject the cue itself.
@@ -43,7 +43,7 @@ export function cueAudioWindow(startMs, endMs, mediaDurationMs = null) {
     start += Math.min(excess, prePadding);
   }
   if (end - start < cueDuration) {
-    throw new Error('The selected Stremio cue exceeds the supported media window.');
+    throw new Error('The selected subtitle cue exceeds the supported media window.');
   }
   return { startMs: start, endMs: end };
 }

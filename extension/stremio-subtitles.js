@@ -191,6 +191,16 @@ export function mediaSourceOriginPatterns(value) {
 }
 
 export async function fetchSelectedSubtitle(selected, permissionsApi, fetcher = fetch) {
+  if (typeof selected?.virtualText === 'string') {
+    if (new TextEncoder().encode(selected.virtualText).byteLength > 8_000_000) {
+      throw new Error('Subtitle is larger than 8 MB.');
+    }
+    return {
+      text: selected.virtualText,
+      contentType: selected.contentType || (selected.format === 'vtt' ? 'text/vtt' : 'text/plain'),
+      url: '',
+    };
+  }
   const url = new URL(selected.url);
   const origin = subtitleOriginPattern(url.href);
   // Called directly from the popup button gesture. Request only this subtitle's host.

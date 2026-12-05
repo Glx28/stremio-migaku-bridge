@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import vm from 'node:vm';
 import { createMigakuCard } from '../extension/migaku-creator.js';
 import { newlyAddedMigakuCards, pageCreateCard } from '../extension/native-migaku-creator.js';
 
@@ -13,13 +14,13 @@ const card = {
   },
 };
 
-function fakeChrome({ pageResult = { dispatched: true }, beforeCards = [], persistedResult = [] } = {}) {
+function fakeChrome({ pageResult = { dispatched: true }, beforeCards = [], persistedResult = [], loginPage = false, memoryTabPresent = true } = {}) {
   const calls = [];
   const tab = { id: 17, windowId: 5, url: 'https://study.migaku.com/', status: 'complete' };
   let snapshotCalls = 0;
   const browser = {
     tabs: {
-      async query(query) { calls.push(['query', query]); return [tab]; },
+      async query(query) { calls.push(['query', query]); return memoryTabPresent ? [tab] : []; },
       async get(id) { calls.push(['get', id]); return tab; },
       async update(id, options) { calls.push(['update', id, options]); return tab; },
       async create(options) { calls.push(['create', options]); return tab; },
@@ -30,6 +31,7 @@ function fakeChrome({ pageResult = { dispatched: true }, beforeCards = [], persi
     scripting: {
       async executeScript(options) {
         calls.push(['executeScript', options]);
+        if (options.func.name === 'isMigakuMemoryLoginPage') return [{ result: loginPage }];
         if (options.func.name === 'isMigakuMemoryAppReady') return [{ result: true }];
         if (options.func.name === 'readMigakuCardSnapshot') {
           return [{ result: snapshotCalls++ === 0 ? beforeCards : persistedResult }];
@@ -41,31 +43,62 @@ function fakeChrome({ pageResult = { dispatched: true }, beforeCards = [], persi
   return { browser, calls };
 }
 
-test('one-button handoff targets Migaku Memory visible app with exact cue and captured media', async () => {
+test('one-button handoff leaves the player selected by default while verifying the Migaku card', async () => {
   const { browser, calls } = fakeChrome();
   const result = await createMigakuCard(card, browser);
   const executions = calls.filter(([name]) => name === 'executeScript');
   const handoff = executions.find(([, options]) => options.args?.[0] === card)[1];
-  assert.equal(executions.length, 5);
-  assert.equal(executions[0][1].func.name, 'isMigakuMemoryAppReady');
+  assert.equal(executions.length, 6);
+  assert.equal(executions[0][1].func.name, 'isMigakuMemoryLoginPage');
   assert.equal(executions[1][1].func.name, 'isMigakuMemoryAppReady');
-  assert.equal(executions[2][1].func.name, 'readMigakuCardSnapshot');
+  assert.equal(executions[2][1].func.name, 'isMigakuMemoryAppReady');
+  assert.equal(executions[3][1].func.name, 'readMigakuCardSnapshot');
   assert.equal(handoff.target.tabId, 17);
   assert.equal(handoff.world, 'MAIN');
   assert.deepEqual(handoff.args, [card]);
-  assert.deepEqual(calls.find(([name]) => name === 'focus').slice(1), [5, { focused: true }]);
+  assert.equal(calls.some(([name]) => name === 'focus'), false);
+  assert.equal(calls.some(([name]) => name === 'update'), false);
+  assert.equal(calls.some(([name]) => name === 'create'), false);
   assert.equal(result.status, 'submission-not-confirmed');
   assert.equal(result.tabId, 17);
+});
+
+test('new Migaku Memory tab stays inactive by default', async () => {
+  const { browser, calls } = fakeChrome({ memoryTabPresent: false });
+  await createMigakuCard(card, browser);
+  assert.deepEqual(calls.find(([name]) => name === 'create').slice(1), [
+    { url: 'https://study.migaku.com/', active: false },
+  ]);
+  assert.equal(calls.some(([name]) => name === 'focus'), false);
+});
+
+test('optional focus setting activates and focuses Migaku Memory', async () => {
+  const { browser, calls } = fakeChrome();
+  await createMigakuCard(card, browser, { focusMigakuAfterCardCreation: true });
+  assert.deepEqual(calls.find(([name]) => name === 'update').slice(1), [17, { active: true }]);
+  assert.deepEqual(calls.find(([name]) => name === 'focus').slice(1), [5, { focused: true }]);
 });
 
 test('waits for the Migaku Memory application to mount before dispatching the card event', async () => {
   const { browser, calls } = fakeChrome();
   await createMigakuCard(card, browser);
   const executions = calls.filter(([name]) => name === 'executeScript');
-  assert.equal(executions[0][1].func.name, 'isMigakuMemoryAppReady');
+  assert.equal(executions[0][1].func.name, 'isMigakuMemoryLoginPage');
   assert.equal(executions[1][1].func.name, 'isMigakuMemoryAppReady');
-  assert.equal(executions[2][1].func.name, 'readMigakuCardSnapshot');
-  assert.equal(executions[3][1].args?.[0], card);
+  assert.equal(executions[2][1].func.name, 'isMigakuMemoryAppReady');
+  assert.equal(executions[3][1].func.name, 'readMigakuCardSnapshot');
+  assert.equal(executions[4][1].args?.[0], card);
+});
+
+test('card handoff stops immediately on Migaku Memory sign-in page', async () => {
+  const { browser, calls } = fakeChrome({ loginPage: true });
+  await assert.rejects(
+    createMigakuCard(card, browser),
+    /Sign in to Migaku Memory in this browser profile/,
+  );
+  const executions = calls.filter(([name]) => name === 'executeScript');
+  assert.equal(executions.length, 1);
+  assert.equal(executions[0][1].func.name, 'isMigakuMemoryLoginPage');
 });
 
 test('card handoff rejects missing cue media before opening Migaku', async () => {
@@ -151,7 +184,7 @@ test('Migaku Memory event carries target, exact sentence, and uploadable media a
     observe() {}
     disconnect() {}
   };
-  globalThis.location = { origin: 'https://study.migaku.com' };
+  globalThis.location = { origin: 'https://study.migaku.com', pathname: '/' };
   globalThis.document = { title: 'Migaku Memory', body: { innerText: '' } };
   globalThis.window = { dispatchEvent(event) {
     dispatched = event;
@@ -188,6 +221,39 @@ test('Migaku Memory event carries target, exact sentence, and uploadable media a
   }
 });
 
+test('page-level handoff refuses to dispatch from Migaku Memory login route', async () => {
+  const original = {
+    location: globalThis.location,
+    document: globalThis.document,
+    window: globalThis.window,
+  };
+  let dispatched = false;
+  globalThis.location = { origin: 'https://study.migaku.com', pathname: '/login' };
+  globalThis.document = { title: 'Migaku Memory', body: { innerText: 'Log in to your Migaku account' } };
+  globalThis.window = { dispatchEvent() { dispatched = true; } };
+  try {
+    await assert.rejects(pageCreateCard(card), /Sign in to Migaku Memory in this browser profile/);
+    assert.equal(dispatched, false);
+  } finally {
+    for (const key of Object.keys(original)) {
+      if (original[key] === undefined) delete globalThis[key];
+      else globalThis[key] = original[key];
+    }
+  }
+});
+
+test('serialized pageCreateCard has no module-scope login helper dependency', async () => {
+  const isolatedPageCreateCard = vm.runInNewContext(`(${pageCreateCard.toString()})`, {
+    location: { origin: 'https://study.migaku.com', pathname: '/login' },
+    document: { title: 'Migaku Memory', body: { innerText: 'Log in to your Migaku account' }, querySelector: () => null },
+    window: { dispatchEvent() { throw new Error('Must not dispatch from login page'); } },
+  });
+  await assert.rejects(
+    isolatedPageCreateCard(card),
+    /Sign in to Migaku Memory in this browser profile/,
+  );
+});
+
 test('Migaku audio asset keeps the recorder container and file extension aligned', async () => {
   const original = {
     location: globalThis.location,
@@ -201,7 +267,7 @@ test('Migaku audio asset keeps the recorder container and file extension aligned
     observe() {}
     disconnect() {}
   };
-  globalThis.location = { origin: 'https://study.migaku.com' };
+  globalThis.location = { origin: 'https://study.migaku.com', pathname: '/' };
   globalThis.document = { title: 'Migaku Memory', body: { innerText: '' } };
   globalThis.window = { dispatchEvent(event) {
     dispatched = event;

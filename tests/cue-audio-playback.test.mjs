@@ -31,6 +31,8 @@ test('tab audio capture keeps originally paused playback running through postrol
   assert.ok(screenshot >= 0 && seekBack > screenshot && beginAudio > seekBack);
   assert.match(worker, /hasCompleteCueAudio\(\{/);
   assert.match(offscreen, /durationMs: decoded\.duration \* 1000/);
+  assert.match(offscreen, /const cueDurationMs = endMs - startMs;\s+const durationToleranceMs = Math\.min\(50, cueDurationMs \* 0\.02\);\s+if \(outputTimestamp \* 1000 \+ durationToleranceMs < cueDurationMs\)/);
+  assert.match(offscreen, /audio source ended before the full subtitle sentence/);
 });
 
 test('cue playback is sought before capture begins and only then resumed', () => {

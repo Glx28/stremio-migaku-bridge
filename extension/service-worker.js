@@ -11,9 +11,9 @@ const ACTION_ICONS = {
   ready: { '16': 'icons/icon-16.png', '32': 'icons/icon-32.png' },
 };
 const ACTION_TITLES = {
-  idle: 'Open a Stremio stream to enable recording',
+  idle: 'Open a Stremio or Crunchyroll video to enable recording',
   needed: 'Click Stremio Addon Bridge to enable recording',
-  ready: 'Sentence recording ready for this Stremio tab',
+  ready: 'Sentence recording ready for this video',
 };
 
 async function setActionState(state, tabId) {
@@ -33,9 +33,37 @@ function cueExpectedAudioKey(requestId) {
   return `cue-expected-audio-${requestId}`;
 }
 
+function isCrunchyrollWatchUrl(value) {
+  try {
+    const url = new URL(value || '');
+    return url.protocol === 'https:' && url.hostname === 'www.crunchyroll.com'
+      && !url.username && !url.password
+      && /^\/watch\/[^/]+(?:\/[^/]+)?\/?$/.test(url.pathname);
+  }
+  catch { return false; }
+}
+
+function isSupportedMediaUrl(value) {
+  try {
+    return new URL(value || '').origin === 'https://web.stremio.com' || isCrunchyrollWatchUrl(value);
+  } catch { return false; }
+}
+
 function isStremioSender(sender) {
   try { return new URL(sender.tab?.url || '').origin === 'https://web.stremio.com'; }
   catch { return false; }
+}
+
+function isSupportedMediaSender(sender) {
+  return Number.isInteger(sender?.tab?.id) && isSupportedMediaUrl(sender.tab.url);
+}
+
+function isSupportedCaptureTabUrl(value) {
+  try {
+    const url = new URL(value || '');
+    return (url.origin === 'https://web.stremio.com' && url.href.includes('#/player/'))
+      || isCrunchyrollWatchUrl(value);
+  } catch { return false; }
 }
 
 async function seekVideoForCuePreRoll(tabId, expectedCueStartMs, captureStartMs) {
@@ -120,8 +148,7 @@ async function tabCaptureStatus(tabId, stored) {
 async function updateActionForTab(tabId) {
   try {
     const tab = await chrome.tabs.get(tabId);
-    if (new URL(tab.url || '').origin !== 'https://web.stremio.com'
-      || !tab.url.includes('#/player/')) {
+    if (!isSupportedCaptureTabUrl(tab.url)) {
       await setActionState('idle', tabId);
       return;
     }
@@ -164,8 +191,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       if (sender.id === chrome.runtime.id && sender.url?.startsWith(chrome.runtime.getURL('popup.html'))
         && Number.isInteger(requestedTabId)) {
         const tab = await chrome.tabs.get(requestedTabId).catch(() => null);
-        const isPlayer = tab && new URL(tab.url || '').origin === 'https://web.stremio.com'
-          && tab.url.includes('#/player/');
+        const isPlayer = tab && isSupportedCaptureTabUrl(tab.url);
         await setActionState(!isPlayer ? 'idle' : status.running ? 'ready' : 'needed', requestedTabId);
       }
       sendResponse(status);
@@ -179,14 +205,17 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       if (!extensionPopup || !Number.isInteger(message.tabId)
         || !['tab', 'media-source'].includes(message.mode)
         || (message.mode === 'tab' && typeof message.streamId !== 'string')) {
-        throw new Error('Start the capture from the Stremio Addon Bridge popup.');
+        throw new Error('Start capture from the Stremio Addon Bridge popup.');
       }
       const tab = await chrome.tabs.get(message.tabId);
-      if (new URL(tab.url).origin !== 'https://web.stremio.com') throw new Error('Open a Stremio stream first.');
+      if (!isSupportedCaptureTabUrl(tab.url)) throw new Error('Open a Stremio or Crunchyroll video first.');
       const mode = message.mode === 'media-source' ? 'media-source' : 'tab';
+      if (isCrunchyrollWatchUrl(tab.url) && mode !== 'tab') {
+        throw new Error('Crunchyroll capture uses browser tab audio; direct media-source capture is unavailable.');
+      }
       if (mode === 'tab') {
         if (typeof message.streamId !== 'string' || !chrome.tabCapture?.getMediaStreamId) {
-          throw new Error('This browser does not support Stremio tab audio capture.');
+          throw new Error('This browser does not support tab audio capture for this video.');
         }
         await offscreenMessage({ type: 'offscreen-start-tab-capture', streamId: message.streamId, tabId: message.tabId });
       } else if (!chrome.offscreen?.createDocument) {
@@ -200,8 +229,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
 
   if (message?.type === 'begin-cue-capture') {
-    if (!isStremioSender(sender) || typeof message.requestId !== 'string') {
-      sendResponse({ ok: false, error: 'Open a Stremio stream before mining a sentence.' });
+    if (!isSupportedMediaSender(sender) || typeof message.requestId !== 'string') {
+      sendResponse({ ok: false, error: 'Open a Stremio or Crunchyroll video before mining a sentence.' });
       return false;
     }
     void (async () => {
@@ -214,7 +243,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       }
       const mode = stored[CAPTURE_MODE_KEY] || 'tab';
       let sourceCue = null;
-      if (typeof message.mediaSourceUrl === 'string' && message.mediaSourceUrl) {
+      if (isStremioSender(sender) && typeof message.mediaSourceUrl === 'string' && message.mediaSourceUrl) {
         try {
           const source = new URL(message.mediaSourceUrl);
           if (['http:', 'https:'].includes(source.protocol) && !source.username && !source.password
@@ -290,8 +319,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
 
   if (message?.type === 'end-cue-capture') {
-    if (!isStremioSender(sender) || typeof message.requestId !== 'string') {
-      sendResponse({ ok: false, error: 'Open a Stremio stream before finishing cue capture.' });
+    if (!isSupportedMediaSender(sender) || typeof message.requestId !== 'string') {
+      sendResponse({ ok: false, error: 'Open a Stremio or Crunchyroll video before finishing cue capture.' });
       return false;
     }
     void (async () => {
@@ -374,8 +403,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
 
   if (message?.type === 'get-captured-cue-media') {
-    if (!isStremioSender(sender) || typeof message.mediaKey !== 'string') {
-      sendResponse({ ok: false, error: 'Captured media is available only from the Stremio tab.' });
+    if (!isSupportedMediaSender(sender) || typeof message.mediaKey !== 'string') {
+      sendResponse({ ok: false, error: 'Captured media is available only from a supported player tab.' });
       return false;
     }
     void chrome.storage.session.get(MEDIA_KEY).then(async (stored) => {
@@ -391,11 +420,15 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
 
   if (message?.type === 'create-migaku-card') {
-    if (!isStremioSender(sender)) {
-      sendResponse({ ok: false, error: 'Automatic Migaku card creation is available only from the Native Stremio bridge.' });
+    if (!isSupportedMediaSender(sender)) {
+      sendResponse({ ok: false, error: 'Automatic Migaku card creation is available only from a supported player tab.' });
       return false;
     }
-    void createMigakuCard(message.card, chrome)
+    void chrome.storage.local.get({ focusMigakuAfterCardCreation: false })
+      .catch(() => ({ focusMigakuAfterCardCreation: false }))
+      .then((settings) => createMigakuCard(message.card, chrome, {
+        focusMigakuAfterCardCreation: settings.focusMigakuAfterCardCreation === true,
+      }))
       .then((result) => sendResponse({ ok: true, result }))
       .catch((error) => sendResponse({ ok: false, error: error.message || 'Migaku could not save the sentence card.' }));
     return true;
