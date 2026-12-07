@@ -8,6 +8,13 @@
 </head>
 <body>
   <main class="app-shell">
+    <header class="brand-row">
+      <span class="brand-mark" aria-hidden="true">S</span>
+      <div>
+        <p class="brand-name">Stremio Migaku Bridge</p>
+      </div>
+    </header>
+
     <section class="session" aria-labelledby="title">
       <div class="session-heading">
         <div class="session-copy">
@@ -21,6 +28,7 @@
     <section id="picker" class="track-picker" aria-labelledby="subtitle-heading" hidden>
       <div class="section-heading">
         <div>
+          <p class="section-kicker">YOUR VIDEO</p>
           <h2 id="subtitle-heading">Subtitles</h2>
         </div>
         <span id="track-count" class="count-pill" aria-live="polite"></span>
@@ -44,81 +52,65 @@
         <select id="secondary-track" autocomplete="off"></select>
       </div>
 
-      <details class="source-tools" id="subtitle-sources">
-        <summary>Find or upload subtitles</summary>
-        <div class="source-content">
-          <label for="subtitle-search-title">Search title</label>
-          <input id="subtitle-search-title" type="text" autocomplete="off" spellcheck="false">
-          <label for="subdl-languages">SubDL languages</label>
-          <select id="subdl-languages">
-            <option value="">All available languages</option>
-            <option value="ja">Japanese</option>
-            <option value="zh">Chinese</option>
-            <option value="fr">French</option>
-            <option value="en">English</option>
-            <option value="de,es,it,ko,pt,ru,ar,id,vi">Other common languages</option>
-          </select>
-          <div id="provider-readiness" class="provider-readiness" role="status" aria-live="polite">
-            <span data-provider-status="jimaku">Jimaku · API not configured</span>
-            <span data-provider-status="subdl">SubDL · API not configured</span>
-          </div>
-          <p class="provider-help">Search results can be assigned as the learning subtitle or the second subtitle.</p>
-          <div class="source-actions">
-            <button id="search-jimaku" type="button">Search Jimaku · Japanese</button>
-            <button id="search-subdl" type="button">Search SubDL</button>
-          </div>
-          <label class="upload-label" for="subtitle-upload">Add a subtitle file</label>
-          <select id="upload-language" aria-label="Uploaded subtitle language">
-            <option value="ja">Japanese</option>
-            <option value="zh">Chinese</option>
-            <option value="fr">French</option>
-            <option value="en">English</option>
-            <option value="de">German</option>
-            <option value="es">Spanish</option>
-            <option value="it">Italian</option>
-            <option value="ko">Korean</option>
-            <option value="pt">Portuguese</option>
-            <option value="ru">Russian</option>
-            <option value="ar">Arabic</option>
-            <option value="id">Indonesian</option>
-            <option value="vi">Vietnamese</option>
-            <option value="und">Other / unknown</option>
-          </select>
-          <input id="subtitle-upload" type="file" accept=".srt,.vtt,.ass,.ssa,text/plain,text/vtt">
-          <p id="source-status" role="status" aria-live="polite"></p>
-          <div id="provider-results" class="provider-results" aria-label="Subtitle search results"></div>
-          <details class="provider-keys">
-            <summary>Provider API keys</summary>
-            <label for="jimaku-key">Jimaku API key</label>
-            <input id="jimaku-key" type="password" autocomplete="off" spellcheck="false">
-            <label for="subdl-key">SubDL API key</label>
-            <input id="subdl-key" type="password" autocomplete="off" spellcheck="false">
-            <button id="save-provider-keys" class="secondary-action" type="button">Save keys in this browser</button>
-            <small>Keys stay in this browser profile and are never included in the extension files.</small>
-          </details>
+      <section id="provider-tools" class="provider-tools" hidden aria-label="Crunchyroll subtitle sources">
+        <h3>Subtitle sources</h3>
+        <div class="field">
+          <label for="provider-title">Search title</label>
+          <input id="provider-title" type="text" autocomplete="off" maxlength="180">
         </div>
-      </details>
+        <div class="provider-search-row">
+          <select id="provider-name" aria-label="Subtitle provider">
+            <option value="jimaku">Jimaku (Japanese)</option>
+            <option value="subdl">SubDL (multiple languages)</option>
+          </select>
+          <button id="provider-search" class="secondary-action" type="button">Search</button>
+        </div>
+        <section id="provider-keys" class="provider-keys" aria-labelledby="provider-keys-title">
+          <div class="provider-keys-heading">
+            <div>
+              <h4 id="provider-keys-title">Provider API keys</h4>
+              <p>Required to search Jimaku or SubDL. Keys stay in this browser profile.</p>
+            </div>
+            <button id="provider-key-action" class="provider-key-action" type="button" data-state="missing">Add Jimaku API key</button>
+          </div>
+          <div id="jimaku-key-field" class="provider-key-field" data-state="missing">
+            <label for="jimaku-key">Jimaku API key <span id="jimaku-key-status">Missing</span></label>
+            <input id="jimaku-key" type="password" autocomplete="off" aria-invalid="true">
+          </div>
+          <div id="subdl-key-field" class="provider-key-field" data-state="missing">
+            <label for="subdl-key">SubDL API key <span id="subdl-key-status">Missing</span></label>
+            <input id="subdl-key" type="password" autocomplete="off" aria-invalid="true">
+          </div>
+          <button id="save-provider-keys" class="primary-action provider-save" type="button">Save API keys</button>
+        </section>
+        <label for="provider-results">Search results</label>
+        <select id="provider-results" size="4" aria-label="Subtitle search results"></select>
+        <div class="provider-assign-row">
+          <button id="assign-provider-target" class="secondary-action" type="button" aria-pressed="false">Assign target</button>
+          <button id="assign-provider-secondary" class="secondary-action" type="button" aria-pressed="false">Assign second</button>
+        </div>
+        <div class="provider-upload-row">
+          <select id="upload-language" aria-label="Uploaded subtitle language">
+            <option value="ja">Japanese</option><option value="zh">Chinese</option>
+            <option value="fr">French</option><option value="en">English</option>
+          </select>
+          <select id="upload-role" aria-label="Use uploaded subtitle as">
+            <option value="target">Target</option><option value="secondary">Second</option>
+          </select>
+          <label class="upload-button" for="subtitle-upload">Upload subtitle</label>
+          <input id="subtitle-upload" type="file" accept=".srt,.vtt,.ass,.ssa,text/vtt,application/x-subrip" hidden>
+        </div>
+        <p id="provider-status" class="technical-note" role="status" aria-live="polite"></p>
+      </section>
 
       <button id="load" class="primary-action" type="button">Start learning</button>
       <button id="quick-restore" class="secondary-action" type="button" hidden>Quick restore last session</button>
       <p id="cues" class="cue-status" aria-live="polite"></p>
     </section>
 
-    <details class="advanced" id="card-creation-settings">
-      <summary>Card creation</summary>
-      <div class="advanced-content">
-        <label class="setting-toggle" for="focus-migaku-after-card-creation">
-          <input id="focus-migaku-after-card-creation" type="checkbox">
-          <span>Focus Migaku after card creation</span>
-        </label>
-        <p class="technical-note">Off by default. Turn on to switch to Migaku after the card is saved.</p>
-      </div>
-    </details>
-
     <details class="advanced">
       <summary>Connection details</summary>
       <div class="advanced-content">
-        <p class="technical-note">Stremio plays the stream. This extension loads selected subtitles and cue capture. Migaku handles word lookup and cards.</p>
         <p id="media-format" class="technical-note" hidden></p>
         <div id="standalone-settings">
           <p id="capture-status" class="technical-note">Audio capture begins when you start a session. Video remains in Stremio.</p>
@@ -127,6 +119,7 @@
       </div>
     </details>
 
+    <footer class="attribution">Independent Stremio extension for Migaku learning.</footer>
   </main>
   <script type="module" src="popup.js"></script>
 </body>

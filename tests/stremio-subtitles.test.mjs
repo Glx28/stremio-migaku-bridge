@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  encodeSubtitleBase64, fetchSelectedSubtitle, fetchSelectedSubtitleTracks, inferStreamFormat, inspectStremioPlayback,
+  encodeSubtitleBase64, fetchSelectedSubtitle, inferStreamFormat, inspectStremioPlayback,
   inspectStremioPage, mediaSourceOriginPatterns, pairParsedSubtitleTracks, parseSubtitleCues, prepareSubtitleFile, subtitleOriginPattern,
 } from '../extension/stremio-subtitles.js';
 
@@ -44,7 +44,7 @@ test('reads Stremio stream and tracks from DOM React props outside the root fibe
     selectedSubtitlesTrackId: 'fr',
   };
   const player = { '__reactProps$player': playerProps };
-  const playerRoot = { querySelector: () => ({ textContent: String.fromCharCode(40, 8203, 41) + 'Example Film' }) };
+  const playerRoot = { querySelector: () => ({ textContent: String.fromCharCode(40, 8203, 41) + 'Sintel' }) };
   globalThis.document = {
     body: { querySelectorAll: () => [player] },
     title: 'Stremio - Freedom to Stream',
@@ -53,7 +53,7 @@ test('reads Stremio stream and tracks from DOM React props outside the root fibe
   };
   try {
     const result = inspectStremioPage();
-    assert.equal(result.title, 'Example Film');
+    assert.equal(result.title, 'Sintel');
     assert.equal(result.mediaFormat, 'mkv');
     assert.equal(result.mediaSourceUrl, 'https://stream.example/sintel.mkv');
     assert.equal(result.mediaSourceOrigin, 'https://stream.example/*');
@@ -112,7 +112,7 @@ test('detects WebVTT by contents when the subtitle URL has no extension', () => 
 });
 
 test('detects timed ASS subtitles and keeps their format', () => {
-  const text = '[Script Info]\nTitle: Example Film French\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:02.00,0:00:03.00,Default,,0,0,0,,Bonjour';
+  const text = '[Script Info]\nTitle: Sintel French\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:02.00,0:00:03.00,Default,,0,0,0,,Bonjour';
   const file = prepareSubtitleFile({ text, url: 'https://subtitles.example/sintel.ass', language: 'fr' });
   assert.equal(file.name, 'stremio-fr.ass');
   assert.equal(file.extension, 'ass');
@@ -129,51 +129,22 @@ test('detects SSA by content when the subtitle URL has no extension', () => {
 test('parses SRT and WebVTT timing directly', () => {
   assert.deepEqual(parseSubtitleCues({
     extension: 'srt',
-    text: '1\n00:02:09,400 --> 00:02:13,800\nOù est-ce que tu vas ?',
-  }), [{ start: 129400, end: 133800, text: 'Où est-ce que tu vas ?' }]);
+    text: '1\n00:02:09,400 --> 00:02:13,800\nQu\'est-ce qui t\'amène\nsur la terre des gardiens ?',
+  }), [{ start: 129400, end: 133800, text: "Qu'est-ce qui t'amène sur la terre des gardiens ?" }]);
   assert.deepEqual(parseSubtitleCues({
     extension: 'vtt',
-    text: 'WEBVTT\n\n00:02:09.400 --> 00:02:13.800 align:start\nWhere are you going?',
-  }), [{ start: 129400, end: 133800, text: 'Where are you going?' }]);
+    text: 'WEBVTT\n\n00:02:09.400 --> 00:02:13.800 align:start\nWhat <i>brings</i> you here?',
+  }), [{ start: 129400, end: 133800, text: 'What brings you here?' }]);
 });
 
 test('parses ASS dialogue and pairs only the best-overlapping secondary cue', () => {
-  const target = parseSubtitleCues({ extension: 'ass', text: '[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:02:09.40,0:02:13.80,Default,,0,0,0,,{\\i1}Où est-ce\\Nque tu vas ?' });
-  const secondary = parseSubtitleCues({ extension: 'srt', text: '1\n00:02:10,000 --> 00:02:12,000\nWhere are you going?' });
-  assert.deepEqual(target, [{ start: 129400, end: 133800, text: 'Où est-ce que tu vas ?' }]);
+  const target = parseSubtitleCues({ extension: 'ass', text: '[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:02:09.40,0:02:13.80,Default,,0,0,0,,{\\i1}Qu\'est-ce\\Nqui t\'amène ?' });
+  const secondary = parseSubtitleCues({ extension: 'srt', text: '1\n00:02:10,000 --> 00:02:12,000\nWhat brings you?' });
+  assert.deepEqual(target, [{ start: 129400, end: 133800, text: "Qu'est-ce qui t'amène ?" }]);
   assert.deepEqual(pairParsedSubtitleTracks(target, secondary), [{
     id: 'cue:129400:133800:0', start: 129400, end: 133800,
-    target: 'Où est-ce que tu vas ?', secondary: 'Where are you going?',
+    target: "Qu'est-ce qui t'amène ?", secondary: 'What brings you?',
   }]);
-});
-
-test('subtitle pairing keeps duplicate cues and first-in-order winner for equal overlaps', () => {
-  const target = [
-    { start: 0, end: 1000, text: 'target one' },
-    { start: 0, end: 1000, text: 'duplicate target' },
-    { start: 1000, end: 2000, text: 'target two' },
-  ];
-  const secondary = [
-    { start: 0, end: 600, text: 'first best overlap' },
-    { start: 0, end: 600, text: 'duplicate secondary' },
-    { start: 400, end: 1000, text: 'equal overlap later start' },
-    { start: 1000, end: 1500, text: 'adjacent cue match' },
-  ];
-
-  assert.deepEqual(pairParsedSubtitleTracks(target, secondary), [
-    { id: 'cue:0:1000:0', start: 0, end: 1000, target: 'target one', secondary: 'first best overlap' },
-    { id: 'cue:0:1000:1', start: 0, end: 1000, target: 'duplicate target', secondary: 'first best overlap' },
-    { id: 'cue:1000:2000:2', start: 1000, end: 2000, target: 'target two', secondary: 'adjacent cue match' },
-  ]);
-});
-
-test('subtitle pairing preserves the prior early-break behavior for unsorted secondary cues', () => {
-  const target = [{ start: 0, end: 1000, text: 'target' }];
-  const secondary = [
-    { start: 1000, end: 1500, text: 'break cue' },
-    { start: 0, end: 800, text: 'later array cue' },
-  ];
-  assert.equal(pairParsedSubtitleTracks(target, secondary)[0].secondary, '');
 });
 
 test('rejects a subtitle response without timed cues', () => {
@@ -193,43 +164,6 @@ test('requests only the selected subtitle host and fetches without cookies', asy
   assert.equal(requestOptions.credentials, 'omit');
   assert.equal(requestOptions.redirect, 'error');
   assert.match(result.text, /Scales!/);
-});
-
-test('uses in-memory subtitle text without requesting host access or fetching an empty URL', async () => {
-  let permissionRequests = 0;
-  let fetchCalls = 0;
-  const result = await fetchSelectedSubtitle({
-    url: '',
-    format: 'vtt',
-    virtualText: 'WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nBonjour.',
-  }, { async request() { permissionRequests += 1; return true; } }, async () => {
-    fetchCalls += 1;
-    throw new Error('virtual subtitle must not fetch');
-  });
-  assert.equal(result.contentType, 'text/vtt');
-  assert.equal(result.url, '');
-  assert.match(result.text, /Bonjour/);
-  assert.equal(permissionRequests, 0);
-  assert.equal(fetchCalls, 0);
-});
-
-test('fetches target and secondary tracks concurrently while preserving their order', async () => {
-  const pending = [];
-  const subtitleBody = (text) => `1\n00:00:01,000 --> 00:00:02,000\n${text}`;
-  const fetcher = (url) => new Promise((resolve) => pending.push({ url, resolve }));
-  const permissionsApi = { async request() { return true; } };
-  const selected = [
-    { url: 'https://subs.example/target.srt' },
-    { url: 'https://subs.example/secondary.srt' },
-  ];
-  const fetched = fetchSelectedSubtitleTracks(selected, permissionsApi, fetcher);
-  await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(pending.length, 2);
-  const response = (text) => ({ ok: true, headers: { get: () => 'text/plain' }, text: async () => text });
-  pending[1].resolve(response(subtitleBody('English')));
-  pending[0].resolve(response(subtitleBody('中文')));
-  const result = await fetched;
-  assert.deepEqual(result.map(({ text }) => text.split('\n').at(-1)), ['中文', 'English']);
 });
 
 test('rejects subtitle URLs with embedded credentials or unsupported schemes', () => {

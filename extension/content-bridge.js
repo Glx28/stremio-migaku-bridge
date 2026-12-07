@@ -1,12 +1,67 @@
 (() => {
+  const migakuGroupSelector = '.migaku-sentence-group,.migaku-sentence';
+  const bridgeSubtitleSelector = '.smb-target,.smb-overlay-target,#MigakuShadowDom';
+  const restorePlainText = (root) => {
+    if (!root?.querySelectorAll) return;
+    const tokens = [...root.querySelectorAll('.migaku-token')];
+    if (root.matches?.('.migaku-token')) tokens.unshift(root);
+    for (const token of tokens) {
+      const surface = token.querySelector('.migaku-surface')?.textContent;
+      if (typeof surface === 'string') token.replaceWith(document.createTextNode(surface));
+    }
+    root.querySelectorAll('.migaku-reading,.migaku-spacer,.migaku-ruby,.migaku-translation')
+      .forEach((node) => {
+        if (node.classList.contains('migaku-ruby')) node.replaceWith(...node.childNodes);
+        else node.remove();
+      });
+  };
+  const suppressAppMigakuGroups = (root) => {
+    if (root?.nodeType !== 1 || root.closest(bridgeSubtitleSelector)) return;
+    const groups = [];
+    if (root.matches(migakuGroupSelector)) groups.push(root);
+    groups.push(...root.querySelectorAll(migakuGroupSelector));
+    for (const group of groups) {
+      if (group.closest(bridgeSubtitleSelector)) continue;
+      group.dataset.smbIgnoreMigaku = 'true';
+      group.classList.add('notranslate');
+      group.setAttribute('translate', 'no');
+      restorePlainText(group);
+      group.classList.remove('migaku-sentence-group', 'migaku-sentence');
+      for (const name of [...group.classList]) {
+        if (name.startsWith('-mgk-') && name !== '-mgk-processed') group.classList.remove(name);
+      }
+    }
+  };
+  const restoreAddedNode = (root) => {
+    if (root?.nodeType !== 1) return;
+    const boundary = root?.closest?.('[data-smb-ignore-migaku]');
+    if (boundary) restorePlainText(root);
+    else suppressAppMigakuGroups(root);
+  };
+  const migakuScopeObserver = new MutationObserver((records) => {
+    for (const record of records) {
+      if (record.type === 'attributes') {
+        if (record.target.matches(migakuGroupSelector)) suppressAppMigakuGroups(record.target);
+        continue;
+      }
+      for (const node of record.addedNodes) restoreAddedNode(node);
+    }
+  });
+  migakuScopeObserver.observe(document, {
+    attributes: true, attributeFilter: ['class'], childList: true, subtree: true,
+  });
+  const processExistingGroups = () => {
+    if (document.documentElement) suppressAppMigakuGroups(document.documentElement);
+  };
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', processExistingGroups, { once: true });
+  else processExistingGroups();
+
   const captureEvent = 'stremio-addon-bridge:capture';
   const resultEvent = 'stremio-addon-bridge:capture-result';
   const listenerKey = '__stremioAddonBridgeCaptureListener';
-  const routeTimerKey = '__stremioAddonBridgeRouteTimer';
 
   const oldListener = globalThis[listenerKey];
   if (oldListener) document.removeEventListener(captureEvent, oldListener);
-  if (globalThis[routeTimerKey]) clearInterval(globalThis[routeTimerKey]);
 
   const dispatchResult = (requestId, response) => {
     document.dispatchEvent(new CustomEvent(resultEvent, {
@@ -50,36 +105,4 @@
 
   globalThis[listenerKey] = listener;
   document.addEventListener(captureEvent, listener);
-
-  // Crunchyroll switches episodes through SPA navigation without reloading
-  // the content script. Remove every stale panel immediately so an old
-  // episode's cue list or subtitle overlay cannot cover the new player.
-  let stalePath = '';
-  let previousPath = location.pathname;
-  const invalidateStaleCrunchyrollRows = () => {
-    if (location.hostname !== 'www.crunchyroll.com') return;
-    const routeChanged = location.pathname !== previousPath;
-    if (routeChanged) previousPath = location.pathname;
-    const panels = [...document.querySelectorAll('#stremio-migaku-cue-browser')];
-    if (!panels.length || stalePath === location.pathname) return;
-    const stale = panels.filter((panel) => {
-      const sourcePath = String(panel.dataset.smbSourcePagePath || '');
-      // Panels without an owning route may still be mounting. Retire those
-      // only after an observed SPA route transition.
-      return sourcePath ? sourcePath !== location.pathname : routeChanged;
-    });
-    if (!stale.length) return;
-    stalePath = location.pathname;
-    for (const panel of stale) {
-      try { panel.__stremioCleanup?.(); } catch { /* Detached panels must not block route cleanup. */ }
-      const host = panel.closest?.('#stremio-migaku-player-ui');
-      if (host) host.remove();
-      else panel.remove();
-    }
-    if (!panels.some((panel) => !stale.includes(panel))) {
-      clearInterval(globalThis.__stremioMigakuCueTimer);
-    }
-  };
-  invalidateStaleCrunchyrollRows();
-  globalThis[routeTimerKey] = setInterval(invalidateStaleCrunchyrollRows, 400);
 })();

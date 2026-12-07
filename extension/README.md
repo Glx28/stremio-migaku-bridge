@@ -1,4 +1,4 @@
-# Stremio Migaku Bridge 0.0.5
+# Stremio Migaku Bridge 0.0.6
 
 Browser extension for Stremio Web subtitle browsing and Migaku sentence mining. This package contains the extension and its licensed media library only. It contains no browser profile, account credentials, personal media, test cards, logs, screenshots, Windows helper, or debugging connection.
 
@@ -12,7 +12,7 @@ This release includes responsive layout, cue mining, subtitle-provider, and capt
 
 ### Experimental Crunchyroll support
 
-On Crunchyroll watch pages, the bridge reads subtitles when the browser exposes standard media `TextTrack` cues; otherwise use provider results or subtitle-file upload. Parsing, capture, and card-media persistence are experimental and can vary by browser and episode. The bridge does not inspect private player APIs, DRM/license data, or media manifests. Provider API access may require your own credentials; missing credentials are labeled `API not configured`.
+Open the bridge popup on a Crunchyroll watch page. It reads standard media `TextTrack` cues when available. If the player exposes no cues, search Jimaku or SubDL, assign a result as target or second subtitles, or upload an SRT, WebVTT, ASS, or SSA file. Provider keys are stored only in the current browser profile when you choose Save; the shareable package contains no personal keys. Search and download request their host permissions only when used. Parsing, capture, and card-media persistence remain experimental and vary by browser and episode. The bridge does not inspect private player APIs, DRM/license data, or media manifests.
 
 ## Install
 
@@ -32,7 +32,7 @@ The extension asks for access to the active Stremio tab. When a stream uses a se
 
 The bridge sends primary subtitle cues to Migaku Core using Migaku's selected learning language, then renders the token and word-status data returned by Migaku. It does not tokenize text or decide which words are known or unknown, and it does not block parsing based on a provider's possibly incorrect track-language label. Parsing starts for visible rows and the next cue up to eight seconds before it appears; secondary subtitles stay available for context without being parsed. If Migaku does not return cue data, the panel shows a retry message.
 
-**Remove bracketed subtitle text** is on by default. It removes balanced parenthesized and square-bracketed spans from primary subtitle text before Migaku parsing and sentence capture. Turn it off in Settings to preserve those spans. Secondary subtitles remain unchanged.
+**Remove bracketed subtitle text** is available in the subtitle-browser Settings menu and is on by default. It removes balanced parenthesized and square-bracketed spans from primary subtitle text before Migaku parsing, on-screen display, and sentence capture. Turn it off to preserve those spans. Secondary subtitles remain unchanged.
 
 ## Privacy and implementation
 

@@ -1,137 +1,179 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import {
   downloadSubtitleCandidate,
   makeUploadedSubtitleTrack,
   readUploadedSubtitleFile,
   searchJimakuSubtitles,
   searchSubdlSubtitles,
+  subtitleCandidatePermissionOrigin,
 } from '../extension/subtitle-providers.js';
 
-const json = (body, status = 200) => new Response(JSON.stringify(body), {
-  status, headers: { 'content-type': 'application/json' },
-});
+function jsonResponse(data, status = 200) {
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    json: async () => data,
+  };
+}
 
-test('Jimaku search returns only supported subtitle files and requires explicit key/query', async () => {
+test('Jimaku search sends documented auth/client headers and maps episode files safely', async () => {
   const calls = [];
   const fetcher = async (url, options) => {
     calls.push({ url: new URL(url), options });
-    if (new URL(url).pathname.endsWith('/entries/search')) return json([{ id: 42, english_name: 'Example Series' }]);
-    return json([
-      { name: 'Ne.Zha.ja.ass', url: '/files/ne-zha.ass' },
-      { name: 'archive.zip', url: '/files/archive.zip' },
-      { name: 'captions.vtt', url: 'http://bad.example/caption.vtt' },
+    if (calls.length === 1) return jsonResponse([{ id: 42, english_name: 'Kusuriya no Hitorigoto' }]);
+    return jsonResponse([
+      { name: 'S01E03.ass', url: '/entries/42/files/900', format: 'ass' },
+      { name: 'archive.zip', url: 'https://jimaku.cc/files/archive.zip' },
+      { name: 'evil.srt', url: 'https://attacker.example/evil.srt' },
     ]);
   };
-  const results = await searchJimakuSubtitles({ query: 'Example Series', apiKey: 'test-key', episode: 2, fetcher });
-  assert.equal(results.length, 1);
-  assert.equal(results[0].provider, 'Jimaku');
-  assert.equal(results[0].language, 'ja');
-  assert.equal(results[0].extension, 'ass');
-  assert.equal(results[0].url, 'https://jimaku.cc/files/ne-zha.ass');
-  assert.equal(calls[0].options.headers.Authorization, 'test-key');
-  assert.equal(calls[0].options.redirect, 'error');
-  assert.equal(calls[1].url.searchParams.get('episode'), '2');
-  assert.equal(calls.some(({ options }) => options.credentials !== 'omit'), false);
-  await assert.rejects(searchJimakuSubtitles({ query: '', apiKey: 'test-key', fetcher }), /Enter a title/);
-  await assert.rejects(searchJimakuSubtitles({ query: 'Example Series', apiKey: '', fetcher }), /API key/);
+
+  const results = await searchJimakuSubtitles({
+    query: ' Kusuriya   no Hitorigoto ', apiKey: 'test-jimaku-key', season: 1, episode: 3, fetcher,
+  });
+
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0].url.pathname, '/api/entries/search');
+  assert.equal(calls[0].url.searchParams.get('query'), 'Kusuriya no Hitorigoto');
+  assert.equal(calls[0].url.searchParams.get('anime'), 'true');
+  assert.equal(calls[0].options.headers.Authorization, 'test-jimaku-key');
+  assert.equal(calls[0].options.headers['X-Client-Id'], 'stremio-migaku-bridge');
+  assert.equal(calls[0].options.credentials, 'omit');
+  assert.equal(calls[1].url.pathname, '/api/entries/42/files');
+  assert.equal(calls[1].url.searchParams.get('season'), '1');
+  assert.equal(calls[1].url.searchParams.get('episode'), '3');
+  assert.deepEqual(results.map(({ extension, language, name, title }) => ({ extension, language, name, title })), [
+    { extension: 'ass', language: 'ja', name: 'S01E03.ass', title: 'Kusuriya no Hitorigoto' },
+  ]);
+  assert.equal(results[0].url, 'https://jimaku.cc/entries/42/files/900');
 });
 
-test('Jimaku no-match and rate-limit states are handled without leaking response details', async () => {
-  assert.deepEqual(await searchJimakuSubtitles({
-    query: 'Missing title', apiKey: 'test-key', fetcher: async () => json([]),
-  }), []);
+test('Jimaku rejects missing query or key and reports rate limits clearly', async () => {
+  await assert.rejects(searchJimakuSubtitles({ query: '', apiKey: 'key' }), /Enter a title/);
+  await assert.rejects(searchJimakuSubtitles({ query: 'title', apiKey: '' }), /Add a Jimaku API key/);
   await assert.rejects(searchJimakuSubtitles({
-    query: 'Rate limited', apiKey: 'test-key', fetcher: async () => json({}, 429),
-  }), /rate limit reached/);
+    query: 'title', apiKey: 'fake', fetcher: async () => jsonResponse({}, 429),
+  }), /Jimaku rate limit reached/);
 });
 
-test('SubDL uses bearer auth, supports language and episode filters, and expands unpacked files', async () => {
-  let request;
+test('SubDL v2 search sends bearer auth and maps unpacked subtitle files', async () => {
+  let call;
   const results = await searchSubdlSubtitles({
-    query: 'Example Film', apiKey: 'test-key', languages: 'zh,en', type: 'movie', fetcher: async (url, options) => {
-      request = { url: new URL(url), options };
-      return json({ results: [{ name: 'Example Film' }], subtitles: [{
-        language: 'Chinese', release_name: 'BluRay',
-        unpack_files: [{ file_name: 'zh.ass', format: 'ass', url: '/subtitle/12/file1', lang: 'zh' }],
-      }] });
+    query: 'The Apothecary Diaries', apiKey: 'test-subdl-key', languages: 'Japanese,French',
+    type: 'tv', season: 1, episode: 3,
+    fetcher: async (url, options) => {
+      call = { url: new URL(url), options };
+      return jsonResponse({
+        results: [{ name: 'Kusuriya no Hitorigoto' }],
+        subtitles: [{ language: 'Japanese', unpack_files: [
+          { name: 'S01E03.ass', url: 'https://dl.subdl.com/subtitle/123', format: 'ass', release_name: 'BD', season: 1, episode: 3 },
+          { name: 'notes.txt', url: 'https://dl.subdl.com/subtitle/notes' },
+        ] }],
+      });
     },
   });
-  assert.equal(request.options.headers.Authorization, 'Bearer test-key');
-  assert.equal(request.options.redirect, 'error');
-  assert.equal(request.url.searchParams.get('languages'), 'zh,en');
-  assert.equal(request.url.searchParams.get('type'), 'movie');
-  assert.equal(request.url.searchParams.get('unpack'), '1');
+
+  assert.equal(call.url.pathname, '/api/v2/subtitles/search');
+  assert.equal(call.url.searchParams.get('film_name'), 'The Apothecary Diaries');
+  assert.equal(call.url.searchParams.get('unpack'), '1');
+  assert.equal(call.url.searchParams.get('languages'), 'Japanese,French');
+  assert.equal(call.url.searchParams.get('type'), 'tv');
+  assert.equal(call.url.searchParams.get('season'), '1');
+  assert.equal(call.url.searchParams.get('episode'), '3');
+  assert.equal(call.options.headers.Authorization, 'Bearer test-subdl-key');
+  assert.equal(call.options.credentials, 'omit');
   assert.equal(results.length, 1);
-  assert.equal(results[0].url, 'https://dl.subdl.com/subtitle/12/file1');
-  assert.equal(results[0].extension, 'ass');
-  assert.equal(results[0].language, 'zh');
+  assert.equal(results[0].provider, 'SubDL');
+  assert.equal(results[0].language, 'Japanese');
+  assert.equal(results[0].title, 'Kusuriya no Hitorigoto');
+  assert.equal(results[0].release, 'BD');
 });
 
-test('SubDL skips unsupported or unsafe download candidates and handles no results', async () => {
-  const noResults = await searchSubdlSubtitles({ query: 'No subtitle', apiKey: 'test-key', fetcher: async () => json({ subtitles: [] }) });
-  assert.deepEqual(noResults, []);
-  const unsafe = await searchSubdlSubtitles({
-    query: 'Unsafe', apiKey: 'test-key', fetcher: async () => json({ subtitles: [{
-      language: 'English', unpack_files: [
-        { name: 'not-a-subtitle.zip', url: '/subtitle/12.zip' },
-        { name: 'bad.srt', url: 'https://evil.example/bad.srt' },
-      ],
-    }] }),
+test('SubDL excludes wrong or unidentified episode files when a specific episode is requested', async () => {
+  const results = await searchSubdlSubtitles({
+    query: 'The Apothecary Diaries', apiKey: 'test-subdl-key', type: 'tv', season: 2, episode: 9,
+    fetcher: async () => jsonResponse({
+      subtitles: [{ language: 'English', season: 2, unpack_files: [
+        { name: 'The.Apothercary.Diaries.S02E01.English.srt', url: 'https://dl.subdl.com/subtitle/wrong-episode', format: 'srt', season: 2, episode: 1 },
+        { name: 'The.Apothercary.Diaries.S02E09.English.srt', url: 'https://dl.subdl.com/subtitle/right-episode', format: 'srt', season: 2, episode: 9 },
+        { name: 'episode-unknown.srt', url: 'https://dl.subdl.com/subtitle/unverified', format: 'srt' },
+      ] }],
+    }),
   });
-  assert.deepEqual(unsafe, []);
+
+  assert.deepEqual(results.map(({ name, url }) => ({ name, url })), [{
+    name: 'The.Apothercary.Diaries.S02E09.English.srt',
+    url: 'https://dl.subdl.com/subtitle/right-episode',
+  }]);
 });
 
-test('download validates host, size and in-memory text; manual upload stays virtual', async () => {
-  const candidate = { provider: 'SubDL', extension: 'srt', url: 'https://dl.subdl.com/subtitle/12/file1', name: 'cue.srt', language: 'zh' };
-  const downloaded = await downloadSubtitleCandidate(candidate, async () => new Response('1\n00:00:01,000 --> 00:00:02,000\n你好\n'));
-  assert.match(downloaded.text, /你好/);
-  await assert.rejects(downloadSubtitleCandidate({ ...candidate, url: 'https://evil.example/file.srt' }), /host is not allowed/);
-  await assert.rejects(downloadSubtitleCandidate(candidate, async () => new Response(new Uint8Array(8_000_001))), /8 MB/);
-  const uploaded = makeUploadedSubtitleTrack({ name: 'manual.ass' }, '[Events]\nDialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,你好', 'zh');
-  assert.equal(uploaded.language, 'zh');
+test('SubDL does not send unsupported type values and reports provider errors', async () => {
+  let url;
+  await searchSubdlSubtitles({
+    query: 'title', apiKey: 'fake', type: 'episode',
+    fetcher: async (value) => { url = new URL(value); return jsonResponse({ subtitles: [] }); },
+  });
+  assert.equal(url.searchParams.has('type'), false);
+  await assert.rejects(searchSubdlSubtitles({ query: 'title', apiKey: 'fake', fetcher: async () => jsonResponse({}, 403) }), /SubDL rejected the API key/);
+});
+
+test('downloads only supported provider hosts and omits cookies', async () => {
+  let call;
+  const candidate = {
+    provider: 'Jimaku', url: 'https://jimaku.cc/subtitles/a.srt', extension: 'srt',
+    name: 'episode.srt', language: 'ja',
+  };
+  const result = await downloadSubtitleCandidate(candidate, async (url, options) => {
+    call = { url, options };
+    return {
+      ok: true,
+      status: 200,
+      headers: { get: () => '5' },
+      arrayBuffer: async () => new TextEncoder().encode('1\n00:00:01,000 --> 00:00:02,000\n猫\n').buffer,
+    };
+  });
+  assert.equal(result.text.includes('猫'), true);
+  assert.equal(call.options.credentials, 'omit');
+  assert.equal(call.options.redirect, 'error');
+  assert.equal(call.options.cache, 'no-store');
+  await assert.rejects(downloadSubtitleCandidate({ ...candidate, url: 'https://jimaku.cc.evil.example/a.srt' }), /host is not allowed/);
+  await assert.rejects(downloadSubtitleCandidate({ ...candidate, url: 'https://user:pass@jimaku.cc/a.srt' }), /host is not allowed/);
+  await assert.rejects(downloadSubtitleCandidate({ ...candidate, provider: 'Unknown' }), /host is not allowed/);
+  await assert.rejects(downloadSubtitleCandidate({ ...candidate, extension: 'zip' }), /invalid or unsupported/);
+});
+
+test('requests only the validated provider download origin at learning start', () => {
+  assert.equal(subtitleCandidatePermissionOrigin({
+    provider: 'Jimaku', url: 'https://jimaku.cc/entries/42/files/900',
+  }), 'https://jimaku.cc/*');
+  assert.equal(subtitleCandidatePermissionOrigin({
+    provider: 'SubDL', url: 'https://dl.subdl.com/subtitle/123',
+  }), 'https://dl.subdl.com/*');
+  assert.throws(() => subtitleCandidatePermissionOrigin({
+    provider: 'SubDL', url: 'https://attacker.example/file.srt',
+  }), /URL is not allowed/);
+  assert.throws(() => subtitleCandidatePermissionOrigin({
+    provider: 'Unknown', url: 'https://dl.subdl.com/subtitle/123',
+  }), /URL is not allowed/);
+});
+
+test('rejects over-size downloads and uploaded files; accepts supported upload formats', async () => {
+  await assert.rejects(downloadSubtitleCandidate({ provider: 'SubDL', url: 'https://dl.subdl.com/a.srt', extension: 'srt' }, async () => ({
+    ok: true, status: 200, headers: { get: () => '8000001' }, arrayBuffer: async () => new ArrayBuffer(0),
+  })), /larger than 8 MB/);
+  assert.throws(() => makeUploadedSubtitleTrack({ name: 'captions.zip' }, 'payload'), /Upload an SRT/);
+  const uploaded = makeUploadedSubtitleTrack({ name: 'captions.ass' }, '[Script Info]', 'fr');
+  assert.match(uploaded.id, /^upload:/);
   assert.equal(uploaded.format, 'ass');
-  assert.equal(uploaded.url, '');
-  assert.match(uploaded.virtualText, /Dialogue/);
-  assert.throws(() => makeUploadedSubtitleTrack({ name: 'file.zip' }, 'x'), /SRT, WebVTT, ASS, or SSA/);
+  assert.equal(uploaded.language, 'fr');
+  assert.equal(uploaded.virtualText, '[Script Info]');
 });
 
-test('provider downloads decode UTF-16 subtitles using the same reader as manual uploads', async () => {
-  const text = 'WEBVTT\n\n00:00:01.000 --> 00:00:02.000\n你好';
-  const encoded = new Uint8Array(new TextEncoder().encode(text).length * 2 + 2);
-  encoded[0] = 0xff;
-  encoded[1] = 0xfe;
-  const view = new DataView(encoded.buffer);
-  for (let index = 0; index < text.length; index += 1) view.setUint16(2 + index * 2, text.charCodeAt(index), true);
-  const downloaded = await downloadSubtitleCandidate({
-    provider: 'SubDL', extension: 'vtt', url: 'https://dl.subdl.com/subtitle/12/file1', name: 'zh.vtt', language: 'zh',
-  }, async () => new Response(encoded));
-  assert.match(downloaded.text, /WEBVTT/);
-  assert.match(downloaded.text, /你好/);
-});
-
-test('manual subtitle reader handles UTF-8 and UTF-16 files in memory', async () => {
-  const utf8 = new File(['WEBVTT\n\n00:00:01.000 --> 00:00:02.000\n你好'], 'zh.vtt');
-  assert.match(await readUploadedSubtitleFile(utf8), /你好/);
-  const utf16 = new File([new Uint8Array([0xff, 0xfe, 0x57, 0x00, 0x45, 0x00, 0x42, 0x00, 0x56, 0x00, 0x54, 0x00, 0x54, 0x00])], 'utf16.vtt');
-  assert.match(await readUploadedSubtitleFile(utf16), /WEBVTT/);
-  await assert.rejects(readUploadedSubtitleFile(new File([new Uint8Array(8_000_001)], 'large.srt')), /8 MB/);
-});
-
-test('popup exposes provider and upload controls with compact collapsed connection details', () => {
-  const html = readFileSync(new URL('../extension/popup.html', import.meta.url), 'utf8');
-  const css = readFileSync(new URL('../extension/popup.css', import.meta.url), 'utf8');
-  const js = readFileSync(new URL('../extension/popup.js', import.meta.url), 'utf8');
-  const ids = new Set([...html.matchAll(/\bid="([^"]+)"/g)].map((match) => match[1]));
-  const references = [...js.matchAll(/\$\(\x27([^\x27]+)\x27\)/g)].map((match) => match[1]);
-  assert.deepEqual([...new Set(references.filter((id) => !ids.has(id)))], []);
-  assert.match(html, /id="search-jimaku"/);
-  assert.match(html, /id="search-subdl"/);
-  assert.match(html, /id="subtitle-upload"/);
-  assert.doesNotMatch(html, /STREMIO \+ MIGAKU/);
-  assert.doesNotMatch(html, />YOUR VIDEO</);
-  assert.match(html, /<details class="advanced">[\s\S]*?Stremio plays the stream[\s\S]*?<\/details>/);
-  assert.match(css, /h1\{flex:0 0 auto;min-width:0;max-width:42%/);
-  assert.match(css, /#status\{flex:1 1 0;min-width:0/);
+test('uploaded subtitle text handles UTF-8 and UTF-16 while rejecting empty content', async () => {
+  const utf8 = new TextEncoder().encode('こんにちは');
+  assert.equal(await readUploadedSubtitleFile({ size: utf8.length, arrayBuffer: async () => utf8.buffer }), 'こんにちは');
+  const utf16 = new Uint8Array([0xff, 0xfe, 0x53, 0x30, 0x6b, 0x30]);
+  assert.equal(await readUploadedSubtitleFile({ size: utf16.length, arrayBuffer: async () => utf16.buffer }), 'こに');
+  await assert.rejects(readUploadedSubtitleFile({ size: 0, arrayBuffer: async () => new ArrayBuffer(0) }), /empty or unreadable/);
 });

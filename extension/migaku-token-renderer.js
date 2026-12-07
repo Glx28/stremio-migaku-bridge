@@ -26,13 +26,20 @@ function renderToken(document, enhanced, lang) {
   const terms = termsOf(data);
   const firstTerm = terms[0] || {};
   const language = String(lang || '').toLowerCase().replace('_', '-');
+  const languageBase = language.split('-')[0];
+  // Only Migaku readings for Chinese and Japanese belong above the displayed
+  // subtitle. Some other language packs also return phonetic metadata, but it
+  // is IPA/reading noise for this integration and must not be rendered.
+  const supportsMigakuReading = ['zh', 'cmn', 'yue', 'ja'].includes(languageBase);
   const term = terms.map((item) => item?.term || '').filter(Boolean).join(',');
   const reading = terms.map((item) => item?.reading || '').filter(Boolean).join(',');
+  const gender = terms.map((item) => item?.gender || '').find(Boolean);
   const partsOfSpeech = terms.map((item) => item?.pos || '').filter(Boolean).join(',');
   setIfPresent(token, 'data-mgk-term', term);
-  setIfPresent(token, 'data-mgk-term-reading', reading);
+  setIfPresent(token, 'data-mgk-gender', gender);
+  if (supportsMigakuReading) setIfPresent(token, 'data-mgk-term-reading', reading);
   setIfPresent(token, 'data-mgk-part-of-speech', partsOfSpeech);
-  setIfPresent(token, 'data-mgk-surface-reading', firstTerm.surfaceReading);
+  if (supportsMigakuReading) setIfPresent(token, 'data-mgk-surface-reading', firstTerm.surfaceReading);
 
   const wordInfo = enhanced?.wordInfo;
   setIfPresent(token, 'data-mgk-known-status', wordInfo?.knownStatus);
@@ -54,12 +61,11 @@ function renderToken(document, enhanced, lang) {
     setIfPresent(token, 'data-mgk-pitch', pitchValue.replace(/[0-9]/g, ''));
   }
 
-  const languageBase = String(lang || '').toLowerCase().replace(/_/g, '-').split('-')[0];
   const isMandarin = languageBase === 'zh' || languageBase === 'cmn';
   const isCantonese = languageBase === 'yue';
   const ruby = document.createElement('ruby');
   addClasses(ruby, ['migaku-ruby', isMandarin || isCantonese ? '-mgk-cn-ruby' : '']);
-  const readingText = firstTerm.surfaceReading || firstTerm.reading || '';
+  const readingText = supportsMigakuReading ? (firstTerm.surfaceReading || firstTerm.reading || '') : '';
   if (readingText) {
     const readingContainer = document.createElement('span');
     addClasses(readingContainer, ['migaku-reading', '-mgk-fragment', isMandarin || isCantonese ? '-mgk-cn-fragment' : '']);
@@ -80,12 +86,14 @@ function renderToken(document, enhanced, lang) {
   addClasses(surfaceContainer, ['migaku-surface', isMandarin || isCantonese ? '-mgk-cn-fragment' : '']);
   const numberedReading = String(firstTerm.reading || '').trim().split(/\s+/).filter(Boolean);
   const characters = [...surface];
-  const toneNumbers = languageBase === 'zh' && numberedReading.length === characters.length
-    ? numberedReading.map((syllable) => /[1-5]$/.test(syllable) ? syllable.slice(-1) : '') : [];
+  const toneAttribute = isMandarin ? 'data-mgk-mandarin-tone' : isCantonese ? 'data-mgk-cantonese-tone' : '';
+  const toneLimit = isCantonese ? 6 : 5;
+  const toneNumbers = toneAttribute && numberedReading.length === characters.length
+    ? numberedReading.map((syllable) => new RegExp(`[1-${toneLimit}]$`).test(syllable) ? syllable.slice(-1) : '') : [];
   if (toneNumbers.length && toneNumbers.every(Boolean)) {
     characters.forEach((character, index) => {
       const char = document.createElement('span');
-      char.setAttribute('data-mgk-mandarin-tone', toneNumbers[index]);
+      char.setAttribute(toneAttribute, toneNumbers[index]);
       char.textContent = character;
       surfaceContainer.append(char);
     });

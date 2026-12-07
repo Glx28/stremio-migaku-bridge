@@ -1,14 +1,14 @@
-import { audioCodecLabel, hasAudibleAudioSignal, measureAudioSignal } from './media-validation.js';
+import { audioCodecLabel, hasAudibleAudioSignal, measureAudioSignal, readAndDecodeAudioBlob, withTimeout } from './media-validation.js';
 import { isReusableTabAudioCapture } from './capture-state.js';
-import { cueAudioWindow, MAX_CUE_AUDIO_MS } from './cue-audio-window.js';
+import { chooseMigakuAudioFormat, migakuAudioExtension } from './migaku-audio-format.js';
 
 let tabStream;
 let audioContext;
-let cueRecording;
+let audioRecorder;
+let audioRecorderError = '';
+let audioChunks = [];
+let cueRequestId = '';
 let tabCaptureTabId = null;
-// Captured bytes are consumed only after stop. A 1s timeslice avoids hundreds
-// of tiny Blobs/events for padded cues without delaying the final stop flush.
-const CUE_AUDIO_CHUNK_INTERVAL_MS = 1_000;
 
 function captureError(message, code) {
   const error = new Error(message);
@@ -26,7 +26,7 @@ function toBase64(bytes) {
 }
 
 async function stopTabCapture() {
-  if (cueRecording?.recorder.state === 'recording') throw captureError('A cue recording is still active.', 'TAB_AUDIO_BUSY');
+  if (audioRecorder?.state === 'recording') throw captureError('A cue recording is still active.', 'TAB_AUDIO_BUSY');
   tabStream?.getTracks().forEach((track) => track.stop());
   tabStream = undefined;
   tabCaptureTabId = null;
@@ -82,84 +82,83 @@ async function startCueAudio(requestId) {
   if (!tabStream?.getAudioTracks().some((track) => track.readyState === 'live')) {
     throw captureError('Start learning to enable Stremio audio capture first.', 'TAB_AUDIO_TRACK_MISSING');
   }
-  if (cueRecording?.recorder.state === 'recording') throw captureError('Another cue capture is already running.', 'TAB_AUDIO_BUSY');
+  if (audioRecorder?.state === 'recording') throw captureError('Another cue capture is already running.', 'TAB_AUDIO_BUSY');
   if (audioContext?.state !== 'running') await audioContext?.resume();
   if (audioContext?.state !== 'running') {
     throw captureError('Chrome suspended Stremio audio capture. Start learning again from the extension.', 'TAB_AUDIO_CONTEXT_SUSPENDED');
   }
   const audioOnly = new MediaStream(tabStream.getAudioTracks());
-  const mimeType = ['audio/webm;codecs=opus', 'audio/webm', 'audio/ogg;codecs=opus']
-    .find((candidate) => MediaRecorder.isTypeSupported(candidate));
-  if (!mimeType) throw new Error('This Chrome build has no supported Opus audio recorder.');
-  const recording = { requestId, chunks: [], recorder: new MediaRecorder(audioOnly, { mimeType }) };
-  cueRecording = recording;
-  recording.recorder.addEventListener('dataavailable', (event) => {
-    if (event.data?.size) recording.chunks.push(event.data);
+  const format = chooseMigakuAudioFormat((candidate) => MediaRecorder.isTypeSupported(candidate));
+  if (!format) throw new Error('This Chrome build cannot record sentence audio in a Migaku-compatible format.');
+  audioChunks = [];
+  cueRequestId = requestId;
+  audioRecorderError = '';
+  audioRecorder = new MediaRecorder(audioOnly, { mimeType: format.mimeType });
+  audioRecorder.addEventListener('error', (event) => {
+    audioRecorderError = String(event.error?.message || 'The browser encoder failed.').slice(0, 240);
+  }, { once: true });
+  audioRecorder.addEventListener('dataavailable', (event) => {
+    if (event.data?.size) audioChunks.push(event.data);
   });
-  try { recording.recorder.start(CUE_AUDIO_CHUNK_INTERVAL_MS); }
-  catch (error) {
-    if (cueRecording === recording) cueRecording = undefined;
-    throw error;
-  }
-  return { ok: true, mimeType };
+  audioRecorder.start(100);
+  return { ok: true, ...format };
 }
 
 function stopCueAudio(requestId) {
-  const recording = cueRecording;
-  if (!recording || requestId !== recording.requestId || recording.recorder.state !== 'recording') {
-    throw new Error('No matching cue recording is active.');
+  if (requestId !== cueRequestId || audioRecorder?.state !== 'recording') {
+    const recorderFailure = requestId === cueRequestId ? audioRecorderError : '';
+    const error = recorderFailure
+      ? captureError(`Stremio sentence audio recorder failed: ${recorderFailure}`, 'TAB_AUDIO_RECORDING_FAILED')
+      : captureError('No matching cue recording is active.', 'TAB_AUDIO_RECORDING_MISMATCH');
+    if (requestId === cueRequestId && audioRecorder?.state !== 'recording') {
+      audioChunks = [];
+      audioRecorder = undefined;
+      cueRequestId = '';
+    }
+    throw error;
   }
-  return new Promise((resolve, reject) => {
-    const { recorder } = recording;
-    let settled = false;
-    const clearRecording = () => {
-      if (cueRecording === recording) cueRecording = undefined;
-    };
+  const stop = new Promise((resolve, reject) => {
+    const recorder = audioRecorder;
     recorder.addEventListener('stop', async () => {
-      if (settled) return;
-      settled = true;
       try {
-        const blob = new Blob(recording.chunks, { type: recorder.mimeType });
-        const audioBuffer = await blob.arrayBuffer();
-        const bytes = new Uint8Array(audioBuffer);
-        recording.chunks = [];
-        if (!bytes.length) throw captureError('The captured audio was empty.', 'AUDIO_EMPTY');
+        if (requestId !== cueRequestId || audioRecorder !== recorder) {
+          throw captureError('This sentence recording was superseded.', 'TAB_AUDIO_STOP_SUPERSEDED');
+        }
+        const blob = new Blob(audioChunks, { type: recorder.mimeType });
+        let bytes;
         let decoded;
-        // decodeAudioData may detach its input. Give it a copy so the original
-        // buffer remains available for base64 encoding without reading the Blob again.
-        try { decoded = await audioContext.decodeAudioData(audioBuffer.slice(0)); }
-        catch { throw captureError('Captured audio could not be decoded for validation.', 'AUDIO_DECODE_FAILED'); }
+        try {
+          ({ bytes, decoded } = await readAndDecodeAudioBlob(blob,
+            (buffer) => audioContext.decodeAudioData(buffer)));
+        } catch {
+          throw captureError('Captured audio could not be decoded for validation.', 'AUDIO_DECODE_FAILED');
+        }
+        audioChunks = [];
+        audioRecorder = undefined;
+        cueRequestId = '';
+        audioRecorderError = '';
+        if (!bytes.length) throw captureError('The captured audio was empty.', 'AUDIO_EMPTY');
         const signal = measureAudioSignal(decoded);
         if (!hasAudibleAudioSignal(signal)) {
-          throw captureError('The active video tab has no audible audio for the selected sentence.', 'AUDIO_NO_AUDIBLE_SIGNAL');
+          throw captureError('This Stremio stream has no audible audio for the selected sentence.', 'AUDIO_NO_AUDIBLE_SIGNAL');
         }
-        resolve({
-          ok: true,
-          base64: toBase64(bytes),
-          mimeType: recorder.mimeType || 'audio/webm',
-          extension: recorder.mimeType.toLowerCase().startsWith('audio/ogg') ? 'ogg' : 'webm',
-          signal,
-          durationMs: decoded.duration * 1000,
-        });
+        const mimeType = recorder.mimeType;
+        const extension = migakuAudioExtension(mimeType);
+        if (!extension) throw captureError('Captured audio uses a format Migaku cannot store as sentence audio.', 'AUDIO_FORMAT_UNSUPPORTED');
+        resolve({ ok: true, base64: toBase64(bytes), extension, mimeType, signal });
       } catch (error) { reject(error); }
-      finally { clearRecording(); }
     }, { once: true });
-    recorder.addEventListener('error', (event) => {
-      if (settled) return;
-      settled = true;
-      recording.chunks = [];
-      clearRecording();
-      reject(captureError(event.error?.message || 'Audio recording failed.', 'AUDIO_RECORDING_FAILED'));
-    }, { once: true });
-    try { recorder.stop(); }
-    catch (error) {
-      if (!settled) {
-        settled = true;
-        recording.chunks = [];
-        clearRecording();
-        reject(captureError(error?.message || 'Audio recording failed.', 'AUDIO_RECORDING_FAILED'));
-      }
+    recorder.addEventListener('error', (event) => reject(captureError(event.error?.message || 'Audio recording failed.', 'AUDIO_RECORDING_FAILED')), { once: true });
+    recorder.stop();
+  });
+  return withTimeout(stop, 30_000, () => {
+    if (requestId === cueRequestId && audioRecorder) {
+      audioChunks = [];
+      audioRecorder = undefined;
+      cueRequestId = '';
+      audioRecorderError = '';
     }
+    return captureError('Stremio audio recorder did not finish in time.', 'TAB_AUDIO_STOP_TIMEOUT');
   });
 }
 
@@ -194,13 +193,13 @@ function cueCaptureError(message) {
   return error;
 }
 
-async function extractSourceCueMedia({ url, startMs, endMs }) {
+async function extractSourceCueMedia({ url, startMs, endMs, frameMs = startMs }) {
   globalThis[Symbol.for('mediabunny:workerUrl')] = chrome.runtime.getURL(
     'vendor/mediabunny-1.66.5.worker.js',
   );
   const {
     ALL_FORMATS, AudioSampleSink, AudioSampleSource, BufferTarget, Input,
-    Output, Quality, UrlSource, VideoSampleSink, WebMOutputFormat,
+    Mp4OutputFormat, Output, Quality, UrlSource, VideoSampleSink,
   } = await import('./vendor/mediabunny-1.66.5.min.mjs');
   let input;
   let output;
@@ -211,8 +210,8 @@ async function extractSourceCueMedia({ url, startMs, endMs }) {
     }
     const start = startMs / 1000;
     const end = endMs / 1000;
-    if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end <= start
-      || end - start > MAX_CUE_AUDIO_MS / 1000) {
+    if (!Number.isFinite(start) || !Number.isFinite(end) || !Number.isFinite(frameMs)
+      || start < 0 || end <= start || end - start > 90 || frameMs < startMs || frameMs >= endMs) {
       throw cueCaptureError('The selected subtitle cue has invalid timing.');
     }
     input = new Input({
@@ -230,15 +229,9 @@ async function extractSourceCueMedia({ url, startMs, endMs }) {
     if (!audioTrack || !videoTrack) {
       throw cueCaptureError('The selected Stremio stream has no decodable audio and video tracks.');
     }
-    const [audioDecodable, videoDecodable, metadataDuration] = await Promise.all([
+    const [audioDecodable, videoDecodable] = await Promise.all([
       audioTrack.canDecode(), videoTrack.canDecode(),
-      audioTrack.getDurationFromMetadata({ skipLiveWait: true }).catch(() => null),
     ]);
-    const mediaDurationMs = Number.isFinite(metadataDuration) && metadataDuration > 0
-      ? metadataDuration * 1000 : null;
-    let audioWindow;
-    try { audioWindow = cueAudioWindow(startMs, endMs, mediaDurationMs); }
-    catch (error) { throw cueCaptureError(error.message); }
     if (!audioDecodable || !videoDecodable) {
       if (!audioDecodable) {
         throw cueCaptureError(`Chrome cannot decode this stream's ${audioCodecLabel(audioTrack.codec)} audio track.`);
@@ -246,7 +239,7 @@ async function extractSourceCueMedia({ url, startMs, endMs }) {
       throw cueCaptureError('This browser cannot decode the selected Stremio video for cue capture.');
     }
 
-    const frameTime = Math.min(start + Math.min(0.25, (end - start) / 2), end - 0.01);
+    const frameTime = Math.min(frameMs / 1000 + 0.25, end - 0.01);
     const frame = await new VideoSampleSink(videoTrack).getSample(frameTime);
     if (!frame) throw cueCaptureError('The selected Stremio cue has no screenshot frame.');
     const scale = Math.min(1, 1920 / Math.max(frame.displayWidth, frame.displayHeight));
@@ -260,9 +253,9 @@ async function extractSourceCueMedia({ url, startMs, endMs }) {
     const imageBlob = await canvas.convertToBlob({ type: 'image/png' });
     if (!imageBlob.size) throw cueCaptureError('The selected Stremio cue produced an empty screenshot.');
 
-    const audioSource = new AudioSampleSource({ codec: 'opus', quality: new Quality('medium') });
+    const audioSource = new AudioSampleSource({ codec: 'aac', quality: new Quality('medium') });
     const target = new BufferTarget();
-    output = new Output({ format: new WebMOutputFormat(), target });
+    output = new Output({ format: new Mp4OutputFormat(), target });
     output.addAudioTrack(audioSource);
     await output.start();
     const audioSink = new AudioSampleSink(audioTrack);
@@ -270,10 +263,10 @@ async function extractSourceCueMedia({ url, startMs, endMs }) {
     let sumSquares = 0;
     let sampleCount = 0;
     let peak = 0;
-    for await (const sample of audioSink.samples(audioWindow.startMs / 1000, audioWindow.endMs / 1000)) {
+    for await (const sample of audioSink.samples(start, end)) {
       try {
-        const firstFrame = Math.max(0, Math.ceil((audioWindow.startMs / 1000 - sample.timestamp) * sample.sampleRate));
-        const lastFrame = Math.min(sample.numberOfFrames, Math.ceil((audioWindow.endMs / 1000 - sample.timestamp) * sample.sampleRate));
+        const firstFrame = Math.max(0, Math.ceil((start - sample.timestamp) * sample.sampleRate));
+        const lastFrame = Math.min(sample.numberOfFrames, Math.ceil((end - sample.timestamp) * sample.sampleRate));
         if (lastFrame <= firstFrame) continue;
         const clip = sample.trim(firstFrame, lastFrame);
         try {
@@ -293,11 +286,6 @@ async function extractSourceCueMedia({ url, startMs, endMs }) {
     await audioSource.close();
     await output.finalize();
     const signal = { rms: sampleCount ? Math.sqrt(sumSquares / sampleCount) : 0, peak };
-    const cueDurationMs = endMs - startMs;
-    const durationToleranceMs = Math.min(50, cueDurationMs * 0.02);
-    if (outputTimestamp * 1000 + durationToleranceMs < cueDurationMs) {
-      throw cueCaptureError('The selected Stremio audio source ended before the full subtitle sentence.');
-    }
     if (!hasAudibleAudioSignal(signal) || outputTimestamp < 0.1 || !target.buffer?.byteLength) {
       throw cueCaptureError('The selected Stremio cue did not contain audible audio.');
     }
@@ -305,7 +293,7 @@ async function extractSourceCueMedia({ url, startMs, endMs }) {
     const imageBytes = new Uint8Array(await imageBlob.arrayBuffer());
     return {
       ok: true,
-      audio: { base64: toBase64(audioBytes), extension: 'webm', mimeType: 'audio/webm', signal, duration: outputTimestamp },
+      audio: { base64: toBase64(audioBytes), extension: 'm4a', mimeType: 'audio/mp4', signal, duration: outputTimestamp },
       image: { base64: toBase64(imageBytes), width: imageWidth, height: imageHeight },
     };
   } catch (error) {

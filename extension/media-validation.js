@@ -18,6 +18,29 @@ export function measureAudioSignal(audioBuffer) {
   return { rms: Math.sqrt(sumSquares / samples), peak };
 }
 
+export async function readAndDecodeAudioBlob(blob, decodeAudioData) {
+  if (!blob?.arrayBuffer || typeof decodeAudioData !== 'function') {
+    throw new TypeError('A captured audio Blob and decoder are required.');
+  }
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  if (!bytes.length) return { bytes, decoded: null };
+  // decodeAudioData may detach its input buffer. Give it a copy so the same
+  // Blob read can also supply the bytes sent to Migaku.
+  const decoded = await decodeAudioData(bytes.buffer.slice(0));
+  return { bytes, decoded };
+}
+
+export function withTimeout(operation, timeoutMs, createError) {
+  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0 || typeof createError !== 'function') {
+    throw new TypeError('A positive timeout and error factory are required.');
+  }
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(createError()), timeoutMs);
+  });
+  return Promise.race([Promise.resolve(operation), timeout]).finally(() => clearTimeout(timer));
+}
+
 export function hasAudibleAudioSignal(signal) {
   return Number.isFinite(signal?.rms) && Number.isFinite(signal?.peak)
     && signal.rms > 1e-8 && signal.peak > 1e-7;

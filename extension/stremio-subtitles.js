@@ -191,16 +191,6 @@ export function mediaSourceOriginPatterns(value) {
 }
 
 export async function fetchSelectedSubtitle(selected, permissionsApi, fetcher = fetch) {
-  if (typeof selected?.virtualText === 'string') {
-    if (new TextEncoder().encode(selected.virtualText).byteLength > 8_000_000) {
-      throw new Error('Subtitle is larger than 8 MB.');
-    }
-    return {
-      text: selected.virtualText,
-      contentType: selected.contentType || (selected.format === 'vtt' ? 'text/vtt' : 'text/plain'),
-      url: '',
-    };
-  }
   const url = new URL(selected.url);
   const origin = subtitleOriginPattern(url.href);
   // Called directly from the popup button gesture. Request only this subtitle's host.
@@ -215,10 +205,6 @@ export async function fetchSelectedSubtitle(selected, permissionsApi, fetcher = 
   const text = await response.text();
   if (new TextEncoder().encode(text).byteLength > 8_000_000) throw new Error('Subtitle is larger than 8 MB.');
   return { text, contentType: response.headers.get('content-type') || '', url: url.href };
-}
-
-export function fetchSelectedSubtitleTracks(selected, permissionsApi, fetcher = fetch) {
-  return Promise.all(selected.map((track) => fetchSelectedSubtitle(track, permissionsApi, fetcher)));
 }
 
 export function prepareSubtitleFile({ text, contentType = '', url = '', language = 'und' }) {
@@ -309,7 +295,7 @@ export function parseSubtitleCues({ text, extension }) {
 }
 
 export function pairParsedSubtitleTracks(target, secondary = []) {
-  const pairCue = (cue, index) => {
+  return target.map((cue, index) => {
     let match;
     let overlap = 0;
     for (const candidate of secondary) {
@@ -327,45 +313,7 @@ export function pairParsedSubtitleTracks(target, secondary = []) {
       target: cue.text,
       secondary: match?.text || '',
     };
-  };
-  const isStartSorted = (cues) => cues.every((cue, index) => index === 0 || cues[index - 1].start <= cue.start);
-
-  // Parsed subtitle tracks are start-sorted. Keep the old matcher for callers
-  // supplying unsorted arrays, where its early-break behavior is observable.
-  if (!isStartSorted(target) || !isStartSorted(secondary)) return target.map(pairCue);
-
-  const paired = new Array(target.length);
-  const active = [];
-  let nextSecondary = 0;
-  for (let index = 0; index < target.length; index += 1) {
-    const cue = target[index];
-    let write = 0;
-    for (const candidate of active) {
-      if (candidate.end > cue.start) active[write++] = candidate;
-    }
-    active.length = write;
-    while (nextSecondary < secondary.length && secondary[nextSecondary].start < cue.end) {
-      active.push(secondary[nextSecondary++]);
-    }
-
-    let match;
-    let overlap = 0;
-    for (const candidate of active) {
-      const duration = Math.min(candidate.end, cue.end) - Math.max(candidate.start, cue.start);
-      if (duration > overlap) {
-        match = candidate;
-        overlap = duration;
-      }
-    }
-    paired[index] = {
-      id: `cue:${cue.start}:${cue.end}:${index}`,
-      start: cue.start,
-      end: cue.end,
-      target: cue.text,
-      secondary: match?.text || '',
-    };
-  }
-  return paired;
+  });
 }
 
 export function encodeSubtitleBase64(text) {

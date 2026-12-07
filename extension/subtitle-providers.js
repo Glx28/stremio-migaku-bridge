@@ -50,6 +50,44 @@ function makeCandidate(provider, { name, language, url, format, release = '', ti
   };
 }
 
+export function subtitleCandidatePermissionOrigin(candidate) {
+  const provider = candidate?.provider;
+  const hosts = provider === 'Jimaku' ? new Set(['jimaku.cc', 'www.jimaku.cc'])
+    : provider === 'SubDL' ? new Set(['dl.subdl.com']) : new Set();
+  const url = safeUrl(candidate?.url, provider === 'Jimaku' ? `${JIMAKU_API}/` : 'https://dl.subdl.com/', hosts);
+  if (!url) throw new Error('Subtitle provider download URL is not allowed.');
+  return `${new URL(url).origin}/*`;
+}
+
+function requestedNumber(value) {
+  const number = Number(value);
+  return Number.isInteger(number) && number > 0 ? number : null;
+}
+
+function subdlEpisodeMatches(file, subtitle, season, episode) {
+  const requestedSeason = requestedNumber(season);
+  const requestedEpisode = requestedNumber(episode);
+  if (!requestedSeason && !requestedEpisode) return true;
+
+  const name = [file.name, file.file_name, file.filename, file.release_name, subtitle.name, subtitle.release_name]
+    .map((part) => String(part || '')).join(' ');
+  const seasonEpisode = name.match(/(?:^|[^a-z0-9])s(\d{1,2})[ ._-]*e(\d{1,3})(?:[^0-9]|$)/i)
+    || name.match(/(?:^|[^a-z0-9])(\d{1,2})x(\d{1,3})(?:[^0-9]|$)/i)
+    || name.match(/season[ ._-]*(\d{1,2}).{0,24}?episode[ ._-]*(\d{1,3})(?:[^0-9]|$)/i);
+  const episodeOnly = name.match(/(?:^|[^a-z0-9])episode[ ._-]*(\d{1,3})(?:[^0-9]|$)/i);
+  const actualSeason = requestedNumber(file.season) || requestedNumber(subtitle.season)
+    || (seasonEpisode ? Number(seasonEpisode[1]) : null);
+  const actualEpisode = requestedNumber(file.episode) || requestedNumber(subtitle.episode)
+    || (seasonEpisode ? Number(seasonEpisode[2]) : episodeOnly ? Number(episodeOnly[1]) : null);
+
+  // When a season/episode was requested, omit files whose identity cannot be
+  // established. Returning an unverified season-pack file can silently assign
+  // a different episode's subtitle to the active video.
+  if (requestedSeason && actualSeason !== requestedSeason) return false;
+  if (requestedEpisode && actualEpisode !== requestedEpisode) return false;
+  return true;
+}
+
 export function makeUploadedSubtitleTrack(file, text, language = 'und') {
   if (!file || typeof text !== 'string') throw new Error('Choose a subtitle file first.');
   if (new TextEncoder().encode(text).byteLength > MAX_SUBTITLE_BYTES) throw new Error('Subtitle files must be 8 MB or smaller.');
@@ -94,7 +132,12 @@ export async function searchJimakuSubtitles({ query, apiKey, season, episode, fe
   const key = String(apiKey || '').trim();
   if (!term) throw new Error('Enter a title to search Jimaku.');
   if (!key) throw new Error('Add a Jimaku API key in subtitle provider settings.');
-  const headers = { Authorization: key, Accept: 'application/json' };
+  const headers = {
+    Authorization: key,
+    Accept: 'application/json',
+    // Browser fetch cannot set User-Agent; Jimaku documents this header as its client identifier fallback.
+    'X-Client-Id': 'stremio-migaku-bridge',
+  };
   const searchUrl = new URL(`${JIMAKU_API}/entries/search`);
   searchUrl.searchParams.set('query', term);
   searchUrl.searchParams.set('anime', 'true');
@@ -143,7 +186,7 @@ export async function searchSubdlSubtitles({ query, apiKey, languages = '', type
   return subtitles.flatMap((subtitle) => {
     const files = Array.isArray(subtitle.unpack_files) && subtitle.unpack_files.length
       ? subtitle.unpack_files : [subtitle];
-    return files.map((file) => makeCandidate('SubDL', {
+    return files.filter((file) => subdlEpisodeMatches(file, subtitle, season, episode)).map((file) => makeCandidate('SubDL', {
       name: file.name || file.file_name || file.filename || subtitle.name || subtitle.file_name,
       language: file.language || file.lang || subtitle.language || subtitle.lang || 'und',
       url: file.url || subtitle.url,

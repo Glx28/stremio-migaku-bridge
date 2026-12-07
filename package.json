@@ -1,11 +1,14 @@
 {
   "name": "stremio-migaku-bridge",
-  "version": "0.0.5",
+  "version": "0.0.6",
   "private": false,
   "type": "module",
   "scripts": {
     "test": "node --test",
-    "profile:cdp": "node tools/profile-cdp.mjs"
+    "package": "node scripts/package-extension.mjs",
+    "package:share": "npm run package && node scripts/package-shareable-native.mjs"
   },
-  "engines": { "node": ">=20" }
+  "engines": {
+    "node": ">=20"
+  }
 }

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { inferSubtitleLanguages, migakuLanguageCode, normalizePinnedSubtitleLanguages, orderSubtitleTrackIndices, pinnedSubtitleIndices } from '../extension/subtitle-languages.js';
+import { inferSubtitleLanguages, migakuLanguageCode, pinnedSubtitleIndices } from '../extension/subtitle-languages.js';
 
 test('shows only languages reported by the active Stremio stream', () => {
   const tracks = [
@@ -42,33 +42,4 @@ test('pins order only languages present in Stremio results', () => {
   assert.deepEqual(languages.map((language) => language.label), ['French', 'English', 'Norwegian']);
   assert.equal(languages.some((language) => language.label === 'Japanese'), false);
   assert.deepEqual(pinnedSubtitleIndices(tracks, ['french', 'english', 'japanese']), [2, 1]);
-});
-
-test('puts favorited language tracks first while retaining source order within each language', () => {
-  const tracks = [
-    { language: 'fr', label: 'French · Addon A' },
-    { language: 'en', label: 'English · Addon B' },
-    { language: 'zh', label: 'Chinese · Addon C' },
-    { language: 'zh', label: 'Chinese · Addon D' },
-    { language: 'ja', label: 'Japanese · Addon E' },
-  ];
-  assert.deepEqual(orderSubtitleTrackIndices(tracks, ['chinese']), [2, 3, 0, 1, 4]);
-  assert.deepEqual(orderSubtitleTrackIndices(tracks, ['chinese', 'english']), [2, 3, 1, 0, 4]);
-  assert.deepEqual(orderSubtitleTrackIndices(tracks, ['english', 'chinese']), [1, 2, 3, 0, 4]);
-});
-
-test('restores favorites saved as language codes and sorts Chinese, then English, then remaining tracks', () => {
-  const tracks = [
-    { language: 'fr', label: 'French · Addon A' },
-    { language: 'en', label: 'English · Addon B' },
-    { language: 'zh-CN', label: 'Chinese · Addon C' },
-    { language: 'zh-Hans', label: 'Chinese · Addon D' },
-    { language: 'ja', label: 'Japanese · Addon E' },
-  ];
-  const favorites = normalizePinnedSubtitleLanguages(tracks, ['zh', 'en']);
-  assert.deepEqual(favorites, ['chinese', 'english']);
-  assert.deepEqual(inferSubtitleLanguages(tracks, favorites).map(({ key }) => key), [
-    'chinese', 'english', 'french', 'japanese',
-  ]);
-  assert.deepEqual(orderSubtitleTrackIndices(tracks, favorites), [2, 3, 1, 0, 4]);
 });

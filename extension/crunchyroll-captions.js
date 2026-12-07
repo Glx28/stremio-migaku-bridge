@@ -58,8 +58,10 @@ export function readExposedTextTracks(video) {
     } else searchTitle = displaySeriesTitle;
     const heading = String(page?.querySelector?.('h1')?.textContent || '');
     const openGraphTitle = String(page?.querySelector?.('meta[property="og:title"]')?.content || '');
-    searchSeason = Number((`${title} ${openGraphTitle}`).match(/\bSeason\s+(\d+)\b/i)?.[1] || 0);
-    searchEpisode = Number((`${heading} ${openGraphTitle}`).match(/\bE\s*(\d{1,3})\b/i)?.[1] || 0);
+    searchSeason = Number((`${title} ${openGraphTitle} ${heading}`)
+      .match(/\b(?:season|saison)\s+#?\s*(\d+)\b/i)?.[1] || 0);
+    searchEpisode = Number((`${heading} ${openGraphTitle} ${title}`)
+      .match(/(?:^|[^a-z0-9])(?:episode|épisode|ep|e)\s*#?\s*(\d{1,3})\b/i)?.[1] || 0);
   } catch { /* Keep provider search metadata empty when the page structure changes. */ }
   if (!video && page) {
     let candidates = [];
