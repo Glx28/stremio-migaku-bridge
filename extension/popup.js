@@ -432,7 +432,8 @@ function updateProviderLabel() {
 function updateProviderAssignmentButtons() {
   for (const [role, selectId] of [['target', 'target-track'], ['secondary', 'secondary-track']]) {
     const button = $(`assign-provider-${role}`);
-    const index = Number($(selectId).value);
+    const selectedValue = $(selectId).value;
+    const index = selectedValue === '' ? -1 : Number(selectedValue);
     const track = Number.isInteger(index) ? subtitles[index] : null;
     const assigned = Boolean(track && ['Jimaku', 'SubDL', 'Uploaded'].includes(track.provider));
     button.dataset.assigned = String(assigned);

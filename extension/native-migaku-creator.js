@@ -28,6 +28,13 @@ export function migakuMemoryCardPreflightPage(targetWord, sentence) {
     return { ready: false, error: 'Sign in to Migaku Memory in this Chrome profile before creating cards.' };
   }
   const normalize = (text) => String(text || '').replace(/\s+/g, ' ').replace(/\s+([.,!?])/g, '$1').trim();
+  const hasCardFormText = (form) =>
+    [...(form.querySelectorAll?.('input,textarea,[contenteditable="true"]') || [])].some((field) => {
+      if (String(field.tagName || '').toUpperCase() === 'INPUT'
+        && ['button', 'checkbox', 'file', 'hidden', 'radio', 'reset', 'submit']
+          .includes(String(field.type || 'text').toLowerCase())) return false;
+      return normalize(field.value ?? field.innerText ?? field.textContent);
+    });
   const roots = [document, document.getElementById?.('MigakuShadowDom')?.shadowRoot].filter(Boolean);
   const cardItems = roots.flatMap((root) => [...(root.querySelectorAll?.('.DyListItem') || [])]);
   const expectedWord = normalize(targetWord).toLocaleLowerCase();
@@ -38,9 +45,7 @@ export function migakuMemoryCardPreflightPage(targetWord, sentence) {
   if (existingCard) return { ready: false, error: 'This exact sentence is already in Migaku Memory; no duplicate card was sent.' };
 
   const hasUnfinishedForm = roots.flatMap((root) => [...(root.querySelectorAll?.('.UiCardForm') || [])])
-    .some((form) => (!form.getClientRects || form.getClientRects().length > 0)
-      && [...(form.querySelectorAll?.('input,textarea,[contenteditable="true"]') || [])]
-        .some((field) => normalize(field.value ?? field.innerText ?? field.textContent)));
+    .some((form) => hasCardFormText(form));
   if (hasUnfinishedForm) return { ready: false, error: 'Migaku has an unfinished card form. Finish it before capturing another card.' };
 
   const pendingCount = roots.flatMap((root) => [...(root.querySelectorAll?.('.CardFormQueue__tabs button') || [])])
@@ -103,6 +108,14 @@ export async function pageCreateCard(card) {
   if (document.title !== 'Migaku Memory') {
     throw new Error('Migaku Memory is not ready or this profile is not signed in.');
   }
+  const normalizeCardText = (text) => String(text || '').replace(/\s+/g, ' ').replace(/\s+([.,!?])/g, '$1').trim();
+  const hasCardFormText = (form) =>
+    [...(form.querySelectorAll?.('input,textarea,[contenteditable="true"]') || [])].some((field) => {
+      if (String(field.tagName || '').toUpperCase() === 'INPUT'
+        && ['button', 'checkbox', 'file', 'hidden', 'radio', 'reset', 'submit']
+          .includes(String(field.type || 'text').toLowerCase())) return false;
+      return normalizeCardText(field.value ?? field.innerText ?? field.textContent);
+    });
 
   // chrome.scripting serializes this function into Migaku's page realm, so it
   // cannot call the module helpers imported by the extension service worker.
@@ -125,7 +138,9 @@ export async function pageCreateCard(card) {
     || (card.media.audio.mimeType && declaredAudioExtension !== audioExtension)) {
     throw new Error('The captured sentence audio format is not compatible with Migaku. Capture it again.');
   }
-  const audioMimeType = card.media.audio.mimeType || mimeTypeForExtension(audioExtension);
+  // Preserve the codec during capture/validation, but upload the container
+  // MIME type Migaku's media API expects (for example, audio/mp4).
+  const audioMimeType = mimeTypeForExtension(audioExtension);
 
   const toAsset = (asset, name, fallbackType) => {
     const type = asset.mimeType || fallbackType;
@@ -173,7 +188,6 @@ export async function pageCreateCard(card) {
   if (fields.translation) selectedFields.translation = fields.translation;
 
   const before = new Set(initialBodyText.split('\n').map((line) => line.trim()).filter(Boolean));
-  const normalizeCardText = (text) => String(text || '').replace(/\s+/g, ' ').replace(/\s+([.,!?])/g, '$1').trim();
   const matchesCardItem = (item) => {
     const word = normalizeCardText(item.querySelector?.('.DyListItem__word')?.textContent).toLocaleLowerCase();
     const text = normalizeCardText(item.innerText);
@@ -187,11 +201,7 @@ export async function pageCreateCard(card) {
     return { dispatched: false, error: 'This exact sentence is already in Migaku Memory; no duplicate card was sent.' };
   }
   const findForms = () => roots.flatMap((root) => [...(root.querySelectorAll?.('.UiCardForm') || [])]);
-  const existingFormHasData = findForms().some((form) => {
-    if (form.getClientRects && form.getClientRects().length === 0) return false;
-    return [...(form.querySelectorAll?.('input,textarea,[contenteditable="true"]') || [])]
-      .some((field) => normalizeCardText(field.value ?? field.innerText ?? field.textContent));
-  });
+  const existingFormHasData = findForms().some((form) => hasCardFormText(form));
   if (existingFormHasData) {
     return { dispatched: false, error: 'Migaku has an unfinished card form. Finish it before sending another card.' };
   }
@@ -260,8 +270,8 @@ export async function pageCreateCard(card) {
     };
     const timeout = setTimeout(() => finish({
       saveConfirmed: false,
-      confirmationText: generationWarning.text || '',
-    }), 90_000);
+      confirmationText: generationWarning.text || 'Migaku has not confirmed the save yet. Check Memory before retrying.',
+    }), 300_000);
     observer = new MutationObserver((mutations) => {
       for (const mutation of mutations) {
         for (const node of mutation.addedNodes || []) {
@@ -317,6 +327,7 @@ export async function pageCreateCard(card) {
       ?? field.value ?? field.innerText ?? field.textContent);
   };
   const cardFormError = { text: '' };
+  let audioFilenameSeen = false;
   const waitForMigakuForm = async () => {
     const deadline = Date.now() + 85_000;
     while (!outcomeSettled && Date.now() < deadline) {
@@ -330,15 +341,35 @@ export async function pageCreateCard(card) {
             cardFormError.text = 'Migaku did not preserve the selected word and exact sentence. No card was saved.';
             return false;
           }
-          const audioItems = form.querySelector('#upload-sentence-audio .CardFormUpload__draggable')?.children?.length || 0;
-          const imageItems = form.querySelector('#upload-images .CardFormUpload__draggable')?.children?.length || 0;
+          const audioUploadInput = form.querySelector('#upload-sentence-audio');
+          const imageUploadInput = form.querySelector('#upload-images');
+          const audioItems = audioUploadInput?.closest('.CardFormUpload__control')
+            ?.querySelector('.CardFormUpload__draggable')?.querySelectorAll('.UiDraggable__item') || [];
+          const imageItems = imageUploadInput?.closest('.CardFormUpload__control')
+            ?.querySelector('.CardFormUpload__draggable')?.querySelectorAll('.UiDraggable__item') || [];
+          const audioItem = [...audioItems].find((item) =>
+            ['stremio-sentence', `stremio-sentence.${audioExtension}`].includes(item.getAttribute?.('aria-label'))
+            || ['stremio-sentence', `stremio-sentence.${audioExtension}`].some((label) => item.textContent?.includes(label)));
+          audioFilenameSeen ||= !!audioItem;
+          const audioPlayer = audioItem?.querySelector?.('.UiAudio__button');
+          // Migaku's Vue component state lives in its extension isolated world;
+          // MAIN-world injection cannot read __vueParentComponent or trust a
+          // fake asset model. Its preview player can report a load error even
+          // when the uploaded audio is attached and later persists in Memory.
+          // Use the visible upload row, loaded screenshot, and enabled form
+          // controls as readiness signals; require Migaku's save confirmation.
+          const audioReady = !!audioItem && !!audioPlayer;
+          const imageReady = [...imageItems].some((item) => {
+            const imageElement = item.querySelector?.('img');
+            return (['stremio-screenshot', 'stremio-screenshot.png'].includes(item.getAttribute?.('aria-label'))
+              || ['stremio-screenshot', 'stremio-screenshot.png'].some((label) => item.textContent?.includes(label)))
+              && imageElement?.complete === true && imageElement.naturalWidth > 0;
+          });
           // Migaku can render an asset row while its upload component still
           // reports busy. Its file inputs are disabled for that whole window;
           // submitting then is rejected by UiCardForm and is not retried.
-          const audioUploadInput = form.querySelector('#upload-sentence-audio input[type="file"]');
-          const imageUploadInput = form.querySelector('#upload-images input[type="file"]');
           const submit = form.querySelector('button[type="submit"]');
-          if (audioItems > 0 && imageItems > 0
+          if (audioReady && imageReady
             && audioUploadInput && !audioUploadInput.disabled
             && imageUploadInput && !imageUploadInput.disabled
             && submit && !submit.disabled) {
@@ -356,7 +387,9 @@ export async function pageCreateCard(card) {
     const result = {
       saveConfirmed: false,
       confirmationText: cardFormError.text || generationWarning.text
-        || 'Migaku did not present a ready form with the exact sentence, audio, and screenshot. No save action was taken.',
+        || (audioFilenameSeen
+          ? 'Migaku did not confirm the sentence-audio upload. No card was saved; close the draft before retrying.'
+          : 'Migaku did not present the exact sentence, audio, and screenshot. No save action was taken.'),
     };
     finishOutcome(result);
   }

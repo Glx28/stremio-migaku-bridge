@@ -177,4 +177,5 @@ test('provider key and assigned subtitle status have visible missing and success
   assert.match(popupSource, /provider-key-action/);
   assert.match(popupSource, /savedProviderKeys = \{/);
   assert.match(popupSource, /updateProviderAssignmentButtons\(\)/);
+  assert.match(popupSource, /const selectedValue = \$\(selectId\)\.value;\s*const index = selectedValue === '' \? -1 : Number\(selectedValue\);/);
 });

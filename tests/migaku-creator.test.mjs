@@ -28,24 +28,39 @@ const fakeMigakuToast = (text) => ({
   querySelectorAll() { return []; },
 });
 
-function fakeReadyMigakuForm(onSave) {
+function fakeReadyMigakuForm(onSave, { withAudio = true, withImage = true, audioError = false } = {}) {
   const field = (value) => ({ value, matches(selector) { return /input|textarea|contenteditable/.test(selector); } });
   const target = field(card.targetWord);
   const sentence = field(card.sentence);
-  const audio = { children: [1] };
-  const image = { children: [1] };
+  const audioButton = { title: audioError ? 'Audio was unable to load, click to retry' : 'Play audio' };
+  const audioItem = {
+    getAttribute(name) { return name === 'aria-label' ? 'stremio-sentence' : null; },
+    textContent: '',
+    querySelector(selector) { return selector === '.UiAudio__button' ? audioButton : null; },
+  };
+  const imageElement = { complete: true, naturalWidth: 800 };
+  const imageItem = {
+    getAttribute(name) { return name === 'aria-label' ? 'stremio-screenshot' : null; },
+    textContent: '',
+    querySelector(selector) { return selector === 'img' ? imageElement : null; },
+  };
+  const audio = { children: [1], querySelectorAll(selector) { return selector === '.UiDraggable__item' && withAudio ? [audioItem] : []; } };
+  const image = { children: [1], querySelectorAll(selector) { return selector === '.UiDraggable__item' && withImage ? [imageItem] : []; } };
+  const audioControl = { querySelector(selector) { return selector === '.CardFormUpload__draggable' ? audio : null; } };
+  const imageControl = { querySelector(selector) { return selector === '.CardFormUpload__draggable' ? image : null; } };
   const audioInput = { disabled: false };
   const imageInput = { disabled: false };
+  audioInput.closest = (selector) => selector === '.CardFormUpload__control' ? audioControl : null;
+  imageInput.closest = (selector) => selector === '.CardFormUpload__control' ? imageControl : null;
   const submit = { disabled: false, click: onSave };
   return {
     getClientRects() { return [1]; },
+    uploadInputs: { audio: audioInput, image: imageInput },
     querySelector(selector) {
       if (selector.startsWith('[aria-label^="ID:CardFormSyntax.targetWord.')) return target;
       if (selector.startsWith('[aria-label^="ID:CardFormSyntax.sentence.')) return sentence;
-      if (selector === '#upload-sentence-audio .CardFormUpload__draggable') return audio;
-      if (selector === '#upload-images .CardFormUpload__draggable') return image;
-      if (selector === '#upload-sentence-audio input[type="file"]') return audioInput;
-      if (selector === '#upload-images input[type="file"]') return imageInput;
+      if (selector === '#upload-sentence-audio') return audioInput;
+      if (selector === '#upload-images') return imageInput;
       if (selector === 'button[type="submit"]') return submit;
       return null;
     },
@@ -55,15 +70,8 @@ function fakeReadyMigakuForm(onSave) {
 
 function fakeReadyMigakuFormWithPendingUpload(onSave, enableUploads) {
   const form = fakeReadyMigakuForm(onSave);
-  const audioInput = { disabled: true };
-  const imageInput = { disabled: false };
-  const querySelector = form.querySelector.bind(form);
-  form.querySelector = (selector) => {
-    if (selector === '#upload-sentence-audio input[type="file"]') return audioInput;
-    if (selector === '#upload-images input[type="file"]') return imageInput;
-    return querySelector(selector);
-  };
-  form.uploadInputs = { audio: audioInput, image: imageInput };
+  const { audio: audioInput, image: imageInput } = form.uploadInputs;
+  audioInput.disabled = true;
   enableUploads(audioInput, imageInput);
   return form;
 }
@@ -139,6 +147,136 @@ test('pre-capture Migaku check refuses a pending queue before any capture can st
     else globalThis.location = original.location;
     if (original.document === undefined) delete globalThis.document;
     else globalThis.document = original.document;
+  }
+});
+
+test('pre-capture Migaku check refuses a hidden unfinished card form', async () => {
+  const original = { location: globalThis.location, document: globalThis.document };
+  const fields = [
+    { value: 'Remets' },
+    { value: 'Remets-toi au taf et laisse-nous avancer.' },
+  ];
+  const hiddenForm = {
+    getClientRects() { return []; },
+    querySelectorAll(selector) {
+      return selector === 'input,textarea,[contenteditable="true"]' ? fields : [];
+    },
+  };
+  const shadowRoot = {
+    querySelectorAll(selector) { return selector === '.UiCardForm' ? [hiddenForm] : []; },
+  };
+  globalThis.location = { origin: 'https://study.migaku.com' };
+  globalThis.document = {
+    title: 'Migaku Memory',
+    body: { innerText: '' },
+    getElementById(id) { return id === 'MigakuShadowDom' ? { shadowRoot } : null; },
+    querySelector() { return null; },
+  };
+  try {
+    assert.deepEqual(runInjectedPreflight(card.targetWord, card.sentence), {
+      ready: false,
+      error: 'Migaku has an unfinished card form. Finish it before capturing another card.',
+    });
+  } finally {
+    if (original.location === undefined) delete globalThis.location;
+    else globalThis.location = original.location;
+    if (original.document === undefined) delete globalThis.document;
+    else globalThis.document = original.document;
+  }
+});
+
+test('pre-capture Migaku check ignores hidden form checkbox defaults', async () => {
+  const original = { location: globalThis.location, document: globalThis.document };
+  const fields = [
+    { tagName: 'INPUT', type: 'checkbox', value: 'on', checked: false },
+    { tagName: 'INPUT', type: 'checkbox', value: 'on', checked: true },
+    { tagName: 'INPUT', type: 'file', value: '' },
+    { tagName: 'INPUT', type: 'text', value: '' },
+  ];
+  const hiddenForm = {
+    getClientRects() { return []; },
+    querySelectorAll(selector) {
+      return selector === 'input,textarea,[contenteditable="true"]' ? fields : [];
+    },
+  };
+  const shadowRoot = {
+    querySelectorAll(selector) { return selector === '.UiCardForm' ? [hiddenForm] : []; },
+  };
+  globalThis.location = { origin: 'https://study.migaku.com' };
+  globalThis.document = {
+    title: 'Migaku Memory',
+    body: { innerText: '' },
+    getElementById(id) { return id === 'MigakuShadowDom' ? { shadowRoot } : null; },
+    querySelector() { return null; },
+  };
+  try {
+    assert.deepEqual(runInjectedPreflight(card.targetWord, card.sentence), { ready: true });
+  } finally {
+    if (original.location === undefined) delete globalThis.location;
+    else globalThis.location = original.location;
+    if (original.document === undefined) delete globalThis.document;
+    else globalThis.document = original.document;
+  }
+});
+
+test('card handoff ignores Migaku hidden form checkbox defaults', async () => {
+  const original = {
+    location: globalThis.location,
+    window: globalThis.window,
+    document: globalThis.document,
+    MutationObserver: globalThis.MutationObserver,
+  };
+  const fields = [
+    { tagName: 'INPUT', type: 'checkbox', value: 'on', checked: false },
+    { tagName: 'INPUT', type: 'checkbox', value: 'on', checked: true },
+    { tagName: 'INPUT', type: 'file', value: '' },
+    { tagName: 'INPUT', type: 'text', value: '' },
+  ];
+  const hiddenForm = {
+    getClientRects() { return []; },
+    querySelectorAll(selector) {
+      return selector === 'input,textarea,[contenteditable="true"]' ? fields : [];
+    },
+  };
+  const shadowRoot = {
+    querySelectorAll(selector) {
+      if (selector === '.UiCardForm') return [hiddenForm];
+      return [];
+    },
+  };
+  globalThis.location = { origin: 'https://study.migaku.com' };
+  globalThis.document = {
+    title: 'Migaku Memory',
+    body: { innerText: '' },
+    getElementById(id) { return id === 'MigakuShadowDom' ? { shadowRoot } : null; },
+    querySelector() { return null; },
+    querySelectorAll() { return []; },
+  };
+  globalThis.MutationObserver = class {
+    constructor(callback) { this.callback = callback; globalThis.MutationObserver.last = this; }
+    observe() {}
+    disconnect() {}
+  };
+  globalThis.window = {
+    dispatchEvent() {
+      globalThis.MutationObserver.last.callback([{
+        type: 'childList', target: shadowRoot, addedNodes: [fakeMigakuToast('New card added to Mining')],
+      }]);
+    },
+  };
+  try {
+    const result = await runInjectedPageCreateCard(card);
+    assert.equal(result.dispatched, true);
+    assert.equal(result.saveConfirmed, true);
+  } finally {
+    if (original.location === undefined) delete globalThis.location;
+    else globalThis.location = original.location;
+    if (original.window === undefined) delete globalThis.window;
+    else globalThis.window = original.window;
+    if (original.document === undefined) delete globalThis.document;
+    else globalThis.document = original.document;
+    if (original.MutationObserver === undefined) delete globalThis.MutationObserver;
+    else globalThis.MutationObserver = original.MutationObserver;
   }
 });
 
@@ -356,7 +494,7 @@ test('Migaku Memory event carries target, exact sentence, and uploadable media a
     assert.equal(dispatched.detail.fields.translation, card.translation);
     assert.equal(dispatched.detail.translation, card.translation);
     assert.match(dispatched.detail.fields.sentenceAudio[0].id, /^[0-9a-f-]{36}$/i);
-    assert.equal(dispatched.detail.fields.sentenceAudio[0].src, 'data:audio/mp4;codecs=mp4a.40.2;base64,YXVkaW8=');
+    assert.equal(dispatched.detail.fields.sentenceAudio[0].src, 'data:audio/mp4;base64,YXVkaW8=');
     assert.equal(dispatched.detail.fields.sentenceAudio[0].title, 'stremio-sentence.m4a');
     assert.match(dispatched.detail.fields.images[0].id, /^[0-9a-f-]{36}$/i);
     assert.equal(dispatched.detail.fields.images[0].src, 'data:image/png;base64,aW1hZ2U=');
@@ -599,7 +737,9 @@ test('waits for Migaku audio and image upload inputs to re-enable before saving'
       type: 'childList', target: shadowRoot,
       addedNodes: [fakeMigakuToast('New card added to Mining')],
     }]);
-  }, (audioInput) => setTimeout(() => { audioInput.disabled = false; }, 20));
+  }, (audioInput) => setTimeout(() => {
+    audioInput.disabled = false;
+  }, 20));
   globalThis.location = { origin: 'https://study.migaku.com' };
   globalThis.document = {
     title: 'Migaku Memory',
@@ -619,6 +759,125 @@ test('waits for Migaku audio and image upload inputs to re-enable before saving'
     assert.equal(result.saveConfirmed, true);
     assert.equal(submitClicked, true);
   } finally {
+    if (original.location === undefined) delete globalThis.location;
+    else globalThis.location = original.location;
+    if (original.window === undefined) delete globalThis.window;
+    else globalThis.window = original.window;
+    if (original.document === undefined) delete globalThis.document;
+    else globalThis.document = original.document;
+    if (original.MutationObserver === undefined) delete globalThis.MutationObserver;
+    else globalThis.MutationObserver = original.MutationObserver;
+  }
+});
+
+test('does not save when Migaku shows permanent uploader shells without uploaded media rows', async () => {
+  const original = {
+    location: globalThis.location,
+    window: globalThis.window,
+    document: globalThis.document,
+    MutationObserver: globalThis.MutationObserver,
+    setTimeout: globalThis.setTimeout,
+    clearTimeout: globalThis.clearTimeout,
+    now: Date.now,
+  };
+  let formMounted = false;
+  let fakeNow = 1_000;
+  let submitClicked = false;
+  const shadowRoot = { querySelectorAll(selector) { return selector === '.UiCardForm' && formMounted ? [readyForm] : []; } };
+  globalThis.MutationObserver = class {
+    constructor(callback) { this.callback = callback; globalThis.MutationObserver.last = this; }
+    observe() {}
+    disconnect() {}
+  };
+  const readyForm = fakeReadyMigakuForm(() => { submitClicked = true; }, { withAudio: false, withImage: false });
+  globalThis.Date.now = () => fakeNow;
+  globalThis.setTimeout = (callback, delay, ...args) => {
+    if (delay === 300_000) return 1;
+    fakeNow += 300_000;
+    queueMicrotask(() => callback(...args));
+    return 1;
+  };
+  globalThis.clearTimeout = () => {};
+  globalThis.location = { origin: 'https://study.migaku.com' };
+  globalThis.document = {
+    title: 'Migaku Memory', body: { innerText: '' },
+    getElementById(id) { return id === 'MigakuShadowDom' ? { shadowRoot } : null; },
+    querySelector() { return null; }, querySelectorAll() { return []; },
+  };
+  globalThis.window = { dispatchEvent() { formMounted = true; } };
+  try {
+    const result = await runInjectedPageCreateCard(card);
+    assert.equal(result.dispatched, true);
+    assert.equal(result.saveConfirmed, false);
+    assert.match(result.confirmationText, /No save action was taken/);
+    assert.equal(submitClicked, false, 'empty permanent uploader shells must never trigger Migaku Save');
+  } finally {
+    Date.now = original.now;
+    globalThis.setTimeout = original.setTimeout;
+    globalThis.clearTimeout = original.clearTimeout;
+    if (original.location === undefined) delete globalThis.location;
+    else globalThis.location = original.location;
+    if (original.window === undefined) delete globalThis.window;
+    else globalThis.window = original.window;
+    if (original.document === undefined) delete globalThis.document;
+    else globalThis.document = original.document;
+    if (original.MutationObserver === undefined) delete globalThis.MutationObserver;
+    else globalThis.MutationObserver = original.MutationObserver;
+  }
+});
+
+test('submits an attached audio asset despite a failed Migaku preview and waits for save confirmation', async () => {
+  const original = {
+    location: globalThis.location,
+    window: globalThis.window,
+    document: globalThis.document,
+    MutationObserver: globalThis.MutationObserver,
+    setTimeout: globalThis.setTimeout,
+    clearTimeout: globalThis.clearTimeout,
+    now: Date.now,
+  };
+  let formMounted = false;
+  let fakeNow = 1_000;
+  let submitClicked = false;
+  const shadowRoot = { querySelectorAll(selector) { return selector === '.UiCardForm' && formMounted ? [readyForm] : []; } };
+  globalThis.MutationObserver = class {
+    constructor(callback) { this.callback = callback; globalThis.MutationObserver.last = this; }
+    observe() {}
+    disconnect() {}
+  };
+  const readyForm = fakeReadyMigakuForm(() => {
+    submitClicked = true;
+    globalThis.MutationObserver.last.callback([{
+      type: 'childList',
+      target: shadowRoot,
+      addedNodes: [fakeMigakuToast('New card added to Mining')],
+    }]);
+  }, { audioError: true });
+  globalThis.Date.now = () => fakeNow;
+  globalThis.setTimeout = (callback, delay, ...args) => {
+    if (delay === 300_000) return 1;
+    fakeNow += 90_000;
+    queueMicrotask(() => callback(...args));
+    return 1;
+  };
+  globalThis.clearTimeout = () => {};
+  globalThis.location = { origin: 'https://study.migaku.com' };
+  globalThis.document = {
+    title: 'Migaku Memory', body: { innerText: '' },
+    getElementById(id) { return id === 'MigakuShadowDom' ? { shadowRoot } : null; },
+    querySelector() { return null; }, querySelectorAll() { return []; },
+  };
+  globalThis.window = { dispatchEvent() { formMounted = true; } };
+  try {
+    const result = await runInjectedPageCreateCard(card);
+    assert.equal(result.dispatched, true);
+    assert.equal(result.saveConfirmed, true);
+    assert.equal(result.confirmationText, 'New card added to Mining');
+    assert.equal(submitClicked, true, 'a failed preview must not block an attached, uploaded audio asset');
+  } finally {
+    Date.now = original.now;
+    globalThis.setTimeout = original.setTimeout;
+    globalThis.clearTimeout = original.clearTimeout;
     if (original.location === undefined) delete globalThis.location;
     else globalThis.location = original.location;
     if (original.window === undefined) delete globalThis.window;
