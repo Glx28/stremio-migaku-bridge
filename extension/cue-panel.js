@@ -378,8 +378,10 @@ export function mountCuePanel(config) {
     };
   };
   const languageBase = (language) => {
-    try { return new Intl.Locale(language).language.toLowerCase(); }
-    catch { return String(language || '').toLowerCase(); }
+    // Migaku may report codes with underscore separators such as fr_FR; those
+    // are invalid Intl.Locale tags and would fall back to the raw string.
+    try { return new Intl.Locale(String(language || '').replace(/_/g, '-')).language.toLowerCase(); }
+    catch { return String(language || '').toLowerCase().replace(/_/g, '-'); }
   };
   const languageName = (language) => {
     try { return new Intl.DisplayNames([navigator.language || 'en'], { type: 'language' }).of(language) || language; }
@@ -499,7 +501,9 @@ export function mountCuePanel(config) {
   if (!playerRoot) return { ok: false, reason: `${platformName} player container was not found.` };
   const uiHost = document.createElement('div');
   uiHost.id = 'stremio-migaku-player-ui';
-  uiHost.style.cssText = 'position:absolute;inset:0;z-index:2147483646;pointer-events:none;overflow:visible;isolation:isolate;';
+  // Migaku raises its own shadow host over the page, so the Bridge UI must sit
+  // at the maximum stacking level or Migaku's toolbar paints over the panel.
+  uiHost.style.cssText = 'position:absolute;inset:0;z-index:2147483647;pointer-events:none;overflow:visible;isolation:isolate;';
   let cardToastTimer = 0;
   let cardToastRemovalTimer = 0;
   let cardCreatedToast;
@@ -533,7 +537,10 @@ export function mountCuePanel(config) {
   } : null;
   if (migakuShadowHost) {
     if (getComputedStyle(migakuShadowHost).position === 'static') migakuShadowHost.style.setProperty('position', 'relative');
-    migakuShadowHost.style.setProperty('z-index', '2147483647', 'important');
+    // Stay one level under the Bridge UI so Migaku's toolbar cannot cover the
+    // subtitle panel, while Migaku's dictionary popups still float above the
+    // rest of the page.
+    migakuShadowHost.style.setProperty('z-index', '2147483646', 'important');
     migakuShadowHost.style.setProperty('overflow', 'visible', 'important');
   }
   for (const oldHost of document.querySelectorAll('#stremio-migaku-player-ui')) {
@@ -1421,26 +1428,29 @@ export function mountCuePanel(config) {
         const primaryTerm = terms.find((term) => term?.term) || {};
         const termValues = terms.map((term) => String(term?.term || '')).filter(Boolean);
         const readings = terms.map((term) => String(term?.reading || '')).filter(Boolean);
-        const partsOfSpeech = [...new Set(terms.map((term) => String(term?.pos || '')).filter(Boolean))];
+        const partsOfSpeech = terms.map((term) => String(term?.pos || '')).filter(Boolean).join(',');
         token.dataset.mgkTerm = termValues.join(',');
-      const gender = terms.map((term) => String(term?.gender || '')).find(Boolean);
-      if (gender) token.dataset.mgkGender = gender;
+        const gender = terms.map((term) => String(term?.gender || '')).find(Boolean);
+        if (gender) token.dataset.mgkGender = gender;
         if (supportsReadings) {
           token.dataset.mgkTermReading = readings.join(',');
           if (primaryTerm.surfaceReading) token.dataset.mgkSurfaceReading = String(primaryTerm.surfaceReading);
         }
         token.dataset.mgkDictForm = String(info.dictForm || primaryTerm.term || surface);
-        token.dataset.mgkPartOfSpeech = String(info.partOfSpeech || partsOfSpeech.join(','));
+        if (partsOfSpeech) token.dataset.mgkPartOfSpeech = partsOfSpeech;
         token.dataset.mgkKnownStatus = String(info.knownStatus);
-        token.dataset.mgkTracked = String(info.tracked === true);
-        token.dataset.mgkHasCard = String(info.hasCard === true);
-        token.dataset.mgkSecondary = String(info.secondary || '');
-        token.dataset.mgkFreq = String(info.freq ?? '');
-        token.dataset.mgkFreqStars = String(info.freqStars || 'none');
+        // Mirror Migaku's native token markup: write tracking, secondary, and
+        // frequency data only when Migaku supplied it, and keep Migaku's own
+        // blacklisted/recommended/has-card markers instead of Bridge variants.
+        if (info.tracked === true) token.setAttribute('data-mgk-tracking', 'true');
+        if (info.secondary) token.dataset.mgkSecondary = String(info.secondary);
+        if (Number.isFinite(entry?.frequency)) token.dataset.mgkFreq = String(entry.frequency);
+        if (info.freqStars) token.dataset.mgkFreqStars = String(info.freqStars);
         if (languageBase === 'ja') {
           const pitch = Array.isArray(primaryTerm.pitches) ? primaryTerm.pitches[0] : primaryTerm.pitches;
           if (typeof pitch === 'string' && pitch) token.dataset.mgkPitch = pitch.replace(/[0-9]/g, '');
         }
+        if (data.unrecognized === true) token.classList.add('-mgk-blacklisted');
         if (info.hasCard === true) token.classList.add('-mgk-has-card');
         if (entry?.force?.recommended === true && typeof entry.frequency === 'number') token.classList.add('-mgk-recommended');
 
@@ -1721,6 +1731,9 @@ export function mountCuePanel(config) {
       updateParserStatus();
       for (const item of elements) {
         item.target.replaceChildren(document.createTextNode(normalizeText(item.row.target)));
+        // Drop classes the previous token render left behind; a reset row must
+        // not claim Migaku-parsed state while it shows plain subtitle text.
+        item.target.classList.remove('-mgk-processed', '-mgk-parsed-sentence', '-mgk-parsed-group', '-mgk-has-unknowns', '-mgk-has-unknown-readings');
         item.target.classList.add('migaku-app', '-mgk-ignored');
         item.target.dataset.smbMigakuParseState = 'idle';
         delete item.target.dataset.smbMigakuLanguage;
@@ -1961,6 +1974,13 @@ export function mountCuePanel(config) {
   let hasCustomPanelHeight = false;
   const setSplitLayout = (opened) => {
     const bounds = playerRoot.getBoundingClientRect();
+    // Compute the responsive cue text size regardless of panel state so rows
+    // render at the same size while closed, on open, and after resizes.
+    const autoFontSize = Math.min(34, Math.max(20, bounds.width * 0.085));
+    const preferredFontSize = subtitleFontSize || autoFontSize;
+    const responsiveFontSize = preferredFontSize;
+    const responsiveSecondaryFontSize = Math.max(12, Math.min(16, responsiveFontSize * 0.72));
+    const responsiveTextStyle = `--smb-target-font-size:${responsiveFontSize}px;--smb-secondary-font-size:${responsiveSecondaryFontSize}px;`;
     if (!opened) {
       for (const [layer, properties] of layoutBaseline) {
         for (const [property, value] of Object.entries(properties)) {
@@ -1968,16 +1988,11 @@ export function mountCuePanel(config) {
           else layer.style.removeProperty(property);
         }
       }
-      panel.style.cssText = '';
+      panel.style.cssText = responsiveTextStyle;
       return;
     }
     const layout = chooseLayout(bounds);
     panel.dataset.orientation = layout.orientation;
-    const autoFontSize = Math.min(34, Math.max(20, bounds.width * 0.085));
-    const preferredFontSize = subtitleFontSize || autoFontSize;
-    const responsiveFontSize = preferredFontSize;
-    const responsiveSecondaryFontSize = Math.max(12, Math.min(16, responsiveFontSize * 0.72));
-    const responsiveTextStyle = `--smb-target-font-size:${responsiveFontSize}px;--smb-secondary-font-size:${responsiveSecondaryFontSize}px;`;
     if (layout.orientation === 'bottom') {
       const splitAt = Math.round(bounds.height - layout.bottomHeight);
       panel.style.cssText = `position:absolute;inset:${splitAt}px 0 0 auto;width:100%;height:auto;min-width:0;${responsiveTextStyle}`;

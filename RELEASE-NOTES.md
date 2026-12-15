@@ -1,4 +1,13 @@
-# Stremio Migaku Bridge 0.0.6
+# Stremio Migaku Bridge 0.0.7
+
+- Fixes the subtitle panel being covered by Migaku's in-page toolbar: the Bridge UI now stacks above Migaku's layer, while Migaku dictionary popups stay above the rest of the page.
+- Keeps responsive cue text sizes stable so cues no longer change size between mounting, opening, closing, and resizing the subtitle browser.
+- Retry Migaku parse now clears leftover parsed-sentence markers before re-parsing, so a retried cue cannot claim parsed state while showing plain text.
+- Renders Migaku token metadata the way Migaku's native token markup does: tracking, secondary, and frequency data are written only when Migaku supplies them, and Migaku's blacklisted marker is preserved instead of dropped.
+- Normalizes Migaku language codes that use underscore separators (for example `fr_FR`) so the Migaku display settings and per-language display preferences match French and other regional language selections.
+- Automated suite: 188 tests pass. Live browser behavior was not re-verified for this maintenance release; Migaku's own in-page gating and popup placement cannot be exercised from the automated suite.
+
+## 0.0.6
 
 - Restores the bracket-removal setting and improves cue layout, timestamp seeking, parsing stability, and provider-key/assignment feedback.
 - Uses Chromium's supported WebM/Opus recorder when available and reports Migaku queue blockers before capturing a sentence.

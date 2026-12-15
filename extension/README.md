@@ -1,4 +1,4 @@
-# Stremio Migaku Bridge 0.0.6
+# Stremio Migaku Bridge 0.0.7
 
 Browser extension for Stremio Web subtitle browsing and Migaku sentence mining. This package contains the extension and its licensed media library only. It contains no browser profile, account credentials, personal media, test cards, logs, screenshots, Windows helper, or debugging connection.
 

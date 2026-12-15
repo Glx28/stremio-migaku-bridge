@@ -11,7 +11,7 @@ const archive = path.join(root, 'dist', 'stremio-migaku-bridge-native-share.zip'
 const manifest = JSON.parse(await fs.readFile(path.join(buildDir, 'manifest.json'), 'utf8'));
 
 assert.equal(manifest.name, 'Stremio Migaku Bridge');
-assert.equal(manifest.version, '0.0.6', 'Share package must use release version 0.0.6.');
+assert.equal(manifest.version, '0.0.7', 'Share package must use release version 0.0.7.');
 assert.ok(!manifest.permissions.includes('nativeMessaging'));
 assert.ok(!manifest.permissions.includes('debugger'));
 assert.equal(manifest.key, undefined, 'Share package must not pin a personal extension ID.');
