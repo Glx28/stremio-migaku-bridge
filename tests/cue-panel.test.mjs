@@ -572,3 +572,47 @@ test('formats cue timestamps as minute and second values without milliseconds', 
   assert.equal(formatCueTimestamp(3_661_000), '61:01');
   assert.equal(formatCueTimestamp(-500), '00:00');
 });
+
+test('stacks the Bridge panel above Migaku in-page chrome while Migaku stays above the page', () => {
+  const source = mountCuePanel.toString();
+  assert.match(source, /z-index:2147483647;pointer-events:none;overflow:visible;isolation:isolate/);
+  assert.match(source, /migakuShadowHost\.style\.setProperty\('z-index', '2147483646', 'important'\)/);
+  assert.doesNotMatch(source, /setProperty\('z-index', '2147483647', 'important'\)/);
+  assert.match(source, /migakuShadowHost\.style\.setProperty\('overflow', 'visible', 'important'\)/);
+});
+
+test('retry Migaku parse clears stale parsed-sentence markers before re-parsing', () => {
+  const source = mountCuePanel.toString();
+  assert.match(source, /item\.target\.classList\.remove\('-mgk-processed', '-mgk-parsed-sentence', '-mgk-parsed-group', '-mgk-has-unknowns', '-mgk-has-unknown-readings'\)/);
+  assert.match(source, /item\.target\.classList\.add\('migaku-app', '-mgk-ignored'\)/);
+});
+
+test('normalizes Migaku language codes that use underscore separators', () => {
+  const source = mountCuePanel.toString();
+  assert.match(source, /const languageBase = \(language\) => \{/);
+  assert.match(source, /replace\(\/_\/g, '-'\)/);
+});
+
+test('renders Migaku token metadata only from data Migaku supplies', () => {
+  const source = mountCuePanel.toString();
+  assert.match(source, /if \(info\.tracked === true\) token\.setAttribute\('data-mgk-tracking', 'true'\)/);
+  assert.match(source, /if \(info\.secondary\) token\.dataset\.mgkSecondary = String\(info\.secondary\)/);
+  assert.match(source, /if \(Number\.isFinite\(entry\?\.frequency\)\) token\.dataset\.mgkFreq = String\(entry\.frequency\)/);
+  assert.match(source, /if \(info\.freqStars\) token\.dataset\.mgkFreqStars = String\(info\.freqStars\)/);
+  assert.match(source, /if \(data\.unrecognized === true\) token\.classList\.add\('-mgk-blacklisted'\)/);
+  assert.doesNotMatch(source, /dataset\.mgkTracked = String/);
+  assert.doesNotMatch(source, /dataset\.mgkHasCard = String/);
+  assert.doesNotMatch(source, /dataset\.mgkFreq = String\(info\.freq/);
+  assert.doesNotMatch(source, /freqStars \|\| 'none'/);
+});
+
+test('keeps responsive cue text size stable across panel open states', () => {
+  const source = mountCuePanel.toString();
+  const layoutStart = source.indexOf('const setSplitLayout = (opened) => {');
+  assert.ok(layoutStart > -1);
+  const closedBranch = source.indexOf('if (!opened) {', layoutStart);
+  const autoFontSize = source.indexOf('const autoFontSize =', layoutStart);
+  assert.ok(closedBranch > autoFontSize, 'responsive font sizing must run before the closed-panel branch');
+  assert.match(source.slice(closedBranch, closedBranch + 700), /panel\.style\.cssText = responsiveTextStyle;/);
+  assert.doesNotMatch(source.slice(layoutStart, layoutStart + 1200), /panel\.style\.cssText = ''/);
+});

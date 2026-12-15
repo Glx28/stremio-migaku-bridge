@@ -9,7 +9,7 @@ const sourceDir = path.join(root, 'extension');
 const outputDir = path.join(root, 'dist');
 const buildDir = path.join(outputDir, 'native');
 const archive = path.join(outputDir, 'stremio-migaku-bridge-native.zip');
-const releaseVersion = '0.0.6';
+const releaseVersion = '0.0.7';
 
 await fs.mkdir(outputDir, { recursive: true });
 await fs.rm(buildDir, { recursive: true, force: true });
@@ -63,7 +63,7 @@ for (const required of [
 const result = spawnSync('zip', ['-qr', archive, '.'], { cwd: buildDir, stdio: 'inherit' });
 if (result.error || result.status !== 0) throw new Error('Could not package Native release.');
 
-// Keep established install paths aligned with the 0.0.6 Native release.
+// Keep established install paths aligned with the 0.0.7 Native release.
 for (const [alias, zipName] of [
   ['standalone', 'stremio-migaku-bridge-standalone.zip'],
   ['shareable-native', 'stremio-migaku-bridge-native-share.zip'],
