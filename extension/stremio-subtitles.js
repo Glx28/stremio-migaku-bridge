@@ -36,7 +36,8 @@ export function inspectStremioPage() {
   }
 
   const controlProps = props.find((item) => item.stream && typeof item.stream === 'object'
-    && typeof item.stream.url === 'string');
+    && (typeof item.stream.url === 'string'
+      || (typeof item.stream.infoHash === 'string' && /^[a-f\d]{40}$/i.test(item.stream.infoHash))));
   if (!controlProps) return { error: rootFiber
     ? 'Could not read the active Stremio stream.'
     : 'Stremio player state is unavailable.' };

@@ -1,4 +1,10 @@
-# Stremio Migaku Bridge 0.0.7
+# Stremio Migaku Bridge 0.0.8
+
+- Reads Torrentio torrent streams by info hash and file index, even when Stremio does not provide a direct media URL. This fixes Bridge stream detection for the Torrentio playback path.
+- Keeps the subtitle panel above Migaku's in-page toolbar, stabilizes responsive cue text sizes, and clears stale parsed state before retrying a Migaku parse.
+- Automated suite: 189 tests pass. Live check used Stremio Web with Torrentio on Assassination Classroom season 1 episode 2; the selected stream played, subtitle tracks were available, and the Bridge read the active stream.
+
+## 0.0.7
 
 - Fixes the subtitle panel being covered by Migaku's in-page toolbar: the Bridge UI now stacks above Migaku's layer, while Migaku dictionary popups stay above the rest of the page.
 - Keeps responsive cue text sizes stable so cues no longer change size between mounting, opening, closing, and resizing the subtitle browser.

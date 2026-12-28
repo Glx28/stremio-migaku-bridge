@@ -62,6 +62,35 @@ test('reads Stremio stream and tracks from DOM React props outside the root fibe
   } finally { globalThis.document = originalDocument; }
 });
 
+test('reads Torrentio torrent streams by info hash without a direct media URL', () => {
+  const originalDocument = globalThis.document;
+  const player = { '__reactProps$torrentio': {
+    stream: {
+      infoHash: 'a'.repeat(40),
+      fileIdx: 1,
+      name: 'Torrentio 720p',
+      behaviorHints: { filename: 'Episode.S01E02.mkv' },
+    },
+    subtitlesTracks: [{ id: 'ja', url: 'https://subs.example/episode-ja.ass', label: 'Japanese', lang: 'ja' }],
+    selectedSubtitlesTrackId: 'ja',
+  } };
+  globalThis.document = {
+    body: { querySelectorAll: () => [player] },
+    title: 'Stremio - Freedom to Stream',
+    querySelectorAll: () => [],
+    querySelector: () => null,
+  };
+  try {
+    const result = inspectStremioPage();
+    assert.equal(result.title, 'Torrentio 720p');
+    assert.equal(result.mediaFormat, 'mkv');
+    assert.equal(result.mediaSourceUrl, '');
+    assert.equal(result.mediaSourceOrigin, '');
+    assert.equal(result.selectedSubtitleId, 'ja');
+    assert.deepEqual(result.subtitles.map(({ id, language }) => ({ id, language })), [{ id: 'ja', language: 'ja' }]);
+  } finally { globalThis.document = originalDocument; }
+});
+
 test('prefers live subtitle props over an earlier stale empty player prop', () => {
   const originalDocument = globalThis.document;
   const stale = {

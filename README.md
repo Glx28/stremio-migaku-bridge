@@ -1,6 +1,6 @@
-# Stremio Migaku Bridge 0.0.7
+# Stremio Migaku Bridge 0.0.8
 
-**0.0.7:** Fixes the subtitle panel being covered by Migaku's toolbar, keeps responsive cue text sizes stable between open/close and resizes, and resets Migaku-parsed state cleanly when retrying a parse.
+**0.0.8:** Reads Torrentio torrent streams by info hash, including streams without a direct media URL. Fixes the subtitle panel being covered by Migaku's toolbar, keeps responsive cue text sizes stable between open/close and resizes, and resets Migaku-parsed state cleanly when retrying a parse.
 
 Chromium extension for mining Stremio Web subtitles with Migaku. The extension reads the selected subtitle tracks, renders parsed subtitle cues in the player, captures the chosen cue's audio and frame, and hands the sentence to Migaku's card workflow. Migaku remains responsible for multilingual parsing and known/unknown word status.
 
@@ -48,7 +48,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\sync-test-exte
   -ExpectedUserDataDir '<confirmed Chrome user-data directory>' `
   -ExpectedProfileDirectory '<confirmed profile directory>' `
   -BridgeExtensionId '<Bridge extension ID shown in that profile>' `
-  -ExpectedVersion 0.0.7 `
+  -ExpectedVersion 0.0.8 `
   -DebugPort 9225
 ```
 
